@@ -150,7 +150,9 @@ def train_arm(cfg: Task21Config, arm: str, vae_path: Path, train, test, device, 
         def evaluate(tag: str) -> dict:
             nonlocal best
             wm.eval()
-            m = evaluate_world_model(cfg, vae, runner, eval_clips, device, rd, tag)
+            W, H = cfg.window, cfg.eval_horizon
+            m = evaluate_world_model(cfg, vae, runner, eval_clips, device, rd, tag,
+                                     spans={f"1-{min(W, H)}": (0, W), f"{W + 1}-{H}": (W, H)})
             m.update({f"eval_{k}": v for k, v in runner.last_stats.items()})
             wm.train()
             rd.log_metrics(kind="wm_eval", step=step, hours=clock.now() / 3600, tag=tag, **m)
@@ -160,7 +162,7 @@ def train_arm(cfg: Task21Config, arm: str, vae_path: Path, train, test, device, 
                 torch.save({"wm": wm.state_dict(), "wm_config": dataclasses.asdict(wm.cfg)}, rd.path / "wm_best.pt")
             rd.print(f"[{arm} eval {tag}] latent_mse model={np.mean(m['model_latent_mse']):.4f} "
                      f"copy={np.mean(m['copy_latent_mse']):.4f} psnr model={np.mean(m['model_psnr']):.2f} "
-                     f"copy={np.mean(m['copy_psnr']):.2f} " + " ".join(f"{k}={v:.3g}" for k, v in
+                     f"decoded-copy={np.mean(m['copydec_psnr']):.2f} " + " ".join(f"{k}={v:.3g}" for k, v in
                                                                        runner.last_stats.items()))
             return m
 
@@ -224,6 +226,17 @@ def _span_mean(values: list, lo: int, hi: int) -> float | None:
     return float(np.mean(part)) if part else None
 
 
+def paired_bootstrap_ci(a: list, b: list, n_boot: int = 10000, seed: int = 0) -> tuple[float, float, float]:
+    """Mean of b - a over paired samples (the same clips) and its 95% bootstrap confidence interval."""
+    d = np.asarray(b, dtype=np.float64) - np.asarray(a, dtype=np.float64)
+    if d.size == 0:
+        return float("nan"), float("nan"), float("nan")
+    rng = np.random.default_rng(seed)
+    means = d[rng.integers(0, d.size, size=(n_boot, d.size))].mean(axis=1)
+    lo, hi = np.percentile(means, [2.5, 97.5])
+    return float(d.mean()), float(lo), float(hi)
+
+
 def compare_arms(cfg: Task21Config, results: dict, root: Path) -> dict:
     """Side-by-side table (short horizon <= window vs beyond the window) + PSNR/LPIPS-vs-horizon chart."""
     W = cfg.window
@@ -235,20 +248,24 @@ def compare_arms(cfg: Task21Config, results: dict, root: Path) -> dict:
         entry = {}
         for name, (lo, hi) in spans.items():
             entry[name] = {key: _span_mean(m[key], lo, hi) for key in
-                           ("model_psnr", "model_lpips", "model_latent_mse", "model_ssim", "copy_psnr", "copy_lpips")}
+                           ("model_psnr", "model_lpips", "model_latent_mse", "model_ssim", "copydec_psnr",
+                            "copydec_lpips", "copy_latent_mse")}
         entry["memory"] = {k: v for k, v in m.items() if k.startswith("eval_ltm")}
         out["arms"][arm] = entry
         for name, v in entry.items():
             if name == "memory" or v["model_psnr"] is None:
                 continue
-            rows.append(f"| {arm} | {name} | {v['model_psnr']:.2f} | {v['copy_psnr']:.2f} | {v['model_ssim']:.3f} | "
-                        f"{v['model_lpips']:.3f} | {v['copy_lpips']:.3f} | {v['model_latent_mse']:.4f} |")
+            rows.append(f"| {arm} | {name} | {v['model_psnr']:.2f} | {v['copydec_psnr']:.2f} | {v['model_ssim']:.3f} | "
+                        f"{v['model_lpips']:.3f} | {v['copydec_lpips']:.3f} | {v['model_latent_mse']:.4f} | "
+                        f"{v['copy_latent_mse']:.4f} |")
     lines = [f"# Task 2.1 - long-term memory A/B ({cfg.dataset})", "",
              f"Context {cfg.eval_context} real frames, then {cfg.eval_horizon} generated. Attention window {W} "
              f"frames; 'base' = Task 2 model (EMA memory), 'ltm' = + surprise-gated memory "
-             f"({cfg.ltm_slots} slots). Horizon spans: inside the attention window vs beyond it.", "",
-             "| arm | horizon | PSNR model | PSNR copy | SSIM model | LPIPS model | LPIPS copy | latent MSE |",
-             "|---|---|---|---|---|---|---|---|", *rows]
+             f"({cfg.ltm_slots} slots). Horizon spans: inside the attention window vs beyond it. 'copy' repeats the "
+             "last context frame's latent, decoded by the same VAE (a latent model predicting 'no motion' scores "
+             "exactly this).", "",
+             "| arm | horizon | PSNR model | PSNR copy | SSIM model | LPIPS model | LPIPS copy | latent MSE model | "
+             "latent MSE copy |", "|---|---|---|---|---|---|---|---|---|", *rows]
     if "base" in out["arms"] and "ltm" in out["arms"]:
         lines += ["", "Difference ltm - base (PSNR: higher is better; LPIPS / latent MSE: lower is better):", ""]
         for name in out["arms"]["base"]:
@@ -257,15 +274,27 @@ def compare_arms(cfg: Task21Config, results: dict, root: Path) -> dict:
             b, l_ = out["arms"]["base"][name], out["arms"]["ltm"][name]
             if b["model_psnr"] is None or l_["model_psnr"] is None:
                 continue
-            lines.append(f"- {name}: PSNR {l_['model_psnr'] - b['model_psnr']:+.2f} dB, LPIPS "
-                         f"{l_['model_lpips'] - b['model_lpips']:+.3f}, latent MSE "
-                         f"{l_['model_latent_mse'] - b['model_latent_mse']:+.4f}")
+            pb = results["base"].get("per_clip", {}).get(name)
+            pl = results["ltm"].get("per_clip", {}).get(name)
+            if pb and pl and len(pb["model_psnr"]) == len(pl["model_psnr"]) and len(pb["model_psnr"]) > 1:
+                parts = []
+                for key, label, fmt in (("model_psnr", "PSNR", "{:+.2f} dB"), ("model_lpips", "LPIPS", "{:+.3f}"),
+                                        ("model_latent_mse", "latent MSE", "{:+.4f}")):
+                    mean, lo, hi = paired_bootstrap_ci(pb[key], pl[key])
+                    sig = "significant" if lo > 0 or hi < 0 else "not significant"
+                    parts.append(f"{label} {fmt.format(mean)} (95% CI {fmt.format(lo)} .. {fmt.format(hi)}, {sig})")
+                    out.setdefault("ltm_minus_base", {}).setdefault(name, {})[key] = {"mean": mean, "ci95": [lo, hi]}
+                lines.append(f"- {name} ({len(pb['model_psnr'])} paired clips): " + "; ".join(parts))
+            else:
+                lines.append(f"- {name}: PSNR {l_['model_psnr'] - b['model_psnr']:+.2f} dB, LPIPS "
+                             f"{l_['model_lpips'] - b['model_lpips']:+.3f}, latent MSE "
+                             f"{l_['model_latent_mse'] - b['model_latent_mse']:+.4f}")
         mem = out["arms"]["ltm"]["memory"]
         if mem:
             lines += ["", "Memory bank at the end of the evaluation rollouts: " +
                       ", ".join(f"{k.replace('eval_', '')}={v:.3g}" for k, v in mem.items())]
-    lines += ["", "One evaluation run per arm (fixed seed): small differences can be noise; compare with the "
-              "per-step curves in compare.png and the rollout GIFs in <arm>/samples/."]
+    lines += ["", "Confidence intervals: paired bootstrap over the held-out clips (both arms see the same clips). "
+              "They cover clip-sampling noise only, not training-seed noise (one training run per arm)."]
     (root / "compare.md").write_text("\n".join(lines) + "\n")
     (root / "compare.json").write_text(json.dumps(out, indent=1))
     try:
@@ -281,8 +310,8 @@ def compare_arms(cfg: Task21Config, results: dict, root: Path) -> dict:
             axes[1].plot(ks, m["model_lpips"], label=arm)
         first = next(iter(results.values()))
         ks = np.arange(1, first["horizon"] + 1)
-        axes[0].plot(ks, first["copy_psnr"], "k--", label="copy last frame")
-        axes[1].plot(ks, first["copy_lpips"], "k--", label="copy last frame")
+        axes[0].plot(ks, first["copydec_psnr"], "k--", label="copy last frame (decoded)")
+        axes[1].plot(ks, first["copydec_lpips"], "k--", label="copy last frame (decoded)")
         for ax, name in zip(axes, ["PSNR (dB, higher is better)", "LPIPS (lower is better)"]):
             ax.axvline(W, color="grey", lw=0.8, ls=":")
             ax.set_xlabel("generated frame t+k")

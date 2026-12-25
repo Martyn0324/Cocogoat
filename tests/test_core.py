@@ -140,3 +140,17 @@ def test_seam_ratio_detects_mirrored_latent_cells():
     moved = cells.flip(3).flatten(3)
     s = seam_ratio(moved, 8)
     assert s["seam_v"] > 2.0 and s["seam_h"] < 1.25
+
+
+def test_lpips_linear_weights_load_on_current_torch():
+    """The lpips package ships its calibration weights in the legacy (non-zip) torch format, which
+    torch.load(weights_only=True) - the default since torch 2.6 - refuses on recent torch versions.
+    build_lpips must load them anyway (they are part of the installed package, not user data)."""
+    from cocogoat.losses.perceptual import build_lpips
+
+    net = build_lpips(random_backbone=True)  # random VGG backbone: no download; linear weights from the package
+    w = torch.cat([lin.model[-1].weight.flatten() for lin in net.lins])
+    assert (w >= 0).all() and w.abs().sum() > 0  # calibrated LPIPS weights are non-negative and loaded
+    fresh = build_lpips(random_backbone=True, calibrated=False)
+    w0 = torch.cat([lin.model[-1].weight.flatten() for lin in fresh.lins])
+    assert not torch.allclose(w, w0)

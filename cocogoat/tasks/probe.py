@@ -402,9 +402,9 @@ def probe_pretrained():
         return {"feature_shape": list(f.shape)}
 
     def lpips_vgg():
-        import lpips
+        from cocogoat.losses.perceptual import build_lpips
 
-        net = lpips.LPIPS(net="vgg", verbose=False).to(dev)
+        net = build_lpips().to(dev)
         with torch.no_grad():
             d = net(torch.rand(2, 3, 64, 64, device=dev) * 2 - 1, torch.rand(2, 3, 64, 64, device=dev) * 2 - 1)
         return {"out_shape": list(d.shape)}

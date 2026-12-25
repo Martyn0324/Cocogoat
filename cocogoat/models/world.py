@@ -28,7 +28,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from cocogoat.nn import RMSNorm, zero_
+from cocogoat.nn import RMSNorm, run_block, zero_
 
 
 @dataclass
@@ -208,6 +208,7 @@ class WorldModel(nn.Module):
             self.ltm_blocks = None
         self.norm = RMSNorm(cfg.dim)
         self.head = zero_(nn.Linear(cfg.dim, c * p * p))
+        self.grad_checkpoint = False  # recompute block activations in backward (training rollouts with grad)
 
     # ----------------------------------------------------------------------------------
     def patchify(self, z: torch.Tensor) -> torch.Tensor:
@@ -258,7 +259,8 @@ class WorldModel(nn.Module):
                 noise = torch.randn(b, t, self.n_tokens, self.cfg.noise_dim, device=z.device, dtype=x.dtype)
             x = x + self.noise_inp(noise.to(x.dtype))
         for i, blk in enumerate(self.blocks):
-            x = blk(x, cond, causal=True, window=self.cfg.time_window, rope=rope)
+            x = run_block(blk, x, cond, causal=True, window=self.cfg.time_window, rope=rope,
+                          checkpoint=self.grad_checkpoint)
             if self.ltm_blocks is not None and ltm is not None and str(i) in self.ltm_blocks:
                 x = self.ltm_blocks[str(i)](x, ltm[0].to(x.dtype), ltm[1])
         delta = self.unpatchify(self.head(self.norm(x)))

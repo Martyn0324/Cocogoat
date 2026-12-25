@@ -21,7 +21,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from cocogoat.nn import ConvNeXtBlock, LayerNorm2d, ResidualDown, ResidualUp, SelfAttention2d
+from cocogoat.nn import ConvNeXtBlock, LayerNorm2d, ResidualDown, ResidualUp, SelfAttention2d, run_block
 
 
 # Bulk no-grad encode/decode passes (latent statistics, evaluation, encoding whole clips) are split so that one
@@ -113,14 +113,16 @@ class Decoder(nn.Module):
                 self.ups.append(ResidualUp(ch[i], ch[i - 1]))
         self.norm = LayerNorm2d(ch[0])
         self.out = nn.Conv2d(ch[0], cfg.in_channels, 3, padding=1)
+        self.grad_checkpoint = False  # recompute block activations in backward (decoding with grad)
 
     def forward(self, z):
-        h = self.mid(self.inp(z))
+        ck = self.grad_checkpoint
+        h = run_block(self.mid, self.inp(z), checkpoint=ck)
         for i, blocks in enumerate(self.levels):
             for b in blocks:
-                h = b(h)
+                h = run_block(b, h, checkpoint=ck)
             if i < len(self.ups):
-                h = self.ups[i](h)
+                h = run_block(self.ups[i], h, checkpoint=ck)
         return self.out(F.gelu(self.norm(h)))
 
 

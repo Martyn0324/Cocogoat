@@ -22,6 +22,7 @@ import math
 
 import torch
 import torch.nn as nn
+import torch.utils.checkpoint
 import torch.nn.functional as F
 
 LRELU_SLOPE = 0.2
@@ -44,6 +45,14 @@ def zero_(module: nn.Module) -> nn.Module:
     if getattr(module, "bias", None) is not None:
         nn.init.zeros_(module.bias)
     return module
+
+
+def run_block(block: nn.Module, *args, checkpoint: bool = False, **kwargs):
+    """Call ``block``; with ``checkpoint`` (and autograd recording) keep only its inputs for backward and
+    recompute its activations there (exact gradients, one extra forward of the block)."""
+    if checkpoint and torch.is_grad_enabled():
+        return torch.utils.checkpoint.checkpoint(block, *args, use_reentrant=False, **kwargs)
+    return block(*args, **kwargs)
 
 
 def normalize_2nd_moment(x: torch.Tensor, dim: int = 1, eps: float = 1e-8) -> torch.Tensor:

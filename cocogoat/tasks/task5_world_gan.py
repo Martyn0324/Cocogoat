@@ -163,6 +163,7 @@ class Task5Config:
     aug_p: tuple = (0.2, 0.5)
     reg_every: int = 8
     amp: bool = True
+    grad_checkpoint: bool = True           # recompute world-model / decoder activations in backward (memory)
     # ---- SR (Task 4 trainer on Inter4K HR frames) ----
     sr: SRConfig = field(default_factory=SRConfig)
     sr_hours: float = 2.0
@@ -301,6 +302,9 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
         D_lat, D_img, D_T = Discriminator(cfg.D_lat).to(device), Discriminator(cfg.D_img).to(device), \
             Discriminator(cfg.D_T).to(device)
         E_img, E_wm = EMA(G_img), EMA(G_wm)
+        # Without this the generator step needs ~3.1 GB of saved activations per clip in bf16 (100 GB at batch
+        # 32: the rollout re-runs the whole window with grad at every step, and the 256 px decode follows).
+        G_wm.grad_checkpoint = vae.decoder.grad_checkpoint = cfg.grad_checkpoint
         rd.print(f"G_img {count_params(G_img) / 1e6:.1f}M, G_wm {count_params(G_wm) / 1e6:.1f}M, D_lat "
                  f"{count_params(D_lat) / 1e6:.1f}M, D_img {count_params(D_img) / 1e6:.1f}M, D_T "
                  f"{count_params(D_T) / 1e6:.1f}M; latents {lc}x{ls}x{ls}; train clips {train_clips}")

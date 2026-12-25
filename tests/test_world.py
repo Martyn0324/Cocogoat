@@ -229,3 +229,104 @@ def test_memory_rollout_matches_teacher_forcing_at_chunk_boundaries():
                 tgt = z[:, start + 1:end + 1]
                 bank.write(tgt, torch.arange(start + 1, end + 1), surprise(pred, tgt), now=end)
             assert torch.allclose(one[:, 0], ref, atol=1e-5), T0
+
+
+def test_wm_eval_compares_against_a_decoded_copy_baseline(tmp_path):
+    """The 'copy last frame' baseline must go through the same VAE decoder as the model.
+
+    A freshly initialised world model predicts exactly "copy the last latent" (zero-init head), so its
+    decoded predictions must score exactly like the decoded-copy baseline. The raw-pixel copy is kept as
+    a separate, clearly named reference (it is not reachable by any latent model).
+    """
+    from cocogoat.tasks.task2_world import Task2Config, evaluate_world_model, write_wm_report
+    from cocogoat.train import RunDir
+
+    torch.manual_seed(0)
+    vae = VAE(VAEConfig(channels=(8, 8, 16, 16), blocks=(1, 1, 1, 1), mid_blocks=1, heads=2, expansion=2.0)).eval()
+    wm = WorldModel(WorldModelConfig(latent_channels=16, latent_size=4, dim=32, depth=1, heads=4, max_frames=8)).eval()
+    cfg = Task2Config()
+    cfg.resolution, cfg.eval_context, cfg.eval_horizon = 32, 3, 4
+    cfg.metrics, cfg.amp, cfg.gif_clips = "random", False, 0
+    clips = torch.rand(2, 7, 3, 32, 32) * 2 - 1
+    rd = RunDir(tmp_path)
+    m = evaluate_world_model(cfg, vae, wm, clips, torch.device("cpu"), rd, "t")
+    for k in ("psnr", "ssim", "lpips"):
+        assert f"copydec_{k}" in m and f"copypix_{k}" in m and f"model_{k}" in m
+        assert np.allclose(m[f"model_{k}"], m[f"copydec_{k}"], atol=1e-4), k
+    write_wm_report(rd, m)
+    report = (tmp_path / "report.md").read_text()
+    assert "decoded copy" in report and "pixel copy" in report
+
+
+def test_paired_bootstrap_ci_detects_a_consistent_difference():
+    from cocogoat.tasks.task2_1_ltm import paired_bootstrap_ci
+
+    rng = np.random.default_rng(0)
+    base = rng.normal(20, 3, size=64)           # large between-clip spread
+    better = base + 0.3 + rng.normal(0, 0.1, 64)  # small but consistent per-clip gain
+    mean, lo, hi = paired_bootstrap_ci(base, better)
+    assert 0.25 < mean < 0.35 and lo > 0        # paired test sees it despite the spread
+    noise = base + rng.normal(0, 0.5, 64)
+    _, lo2, hi2 = paired_bootstrap_ci(base, noise)
+    assert lo2 < 0 < hi2                        # pure noise: interval straddles zero
+
+
+def _saved_bytes(fn):
+    """Bytes of the tensors autograd saves for backward while running fn (deduplicated by storage)."""
+    seen = {}
+
+    def pack(t):
+        s = t.untyped_storage()
+        seen[(s.data_ptr(), s.nbytes())] = s.nbytes()
+        return t
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda t: t):
+        out = fn()
+    return out, sum(seen.values())
+
+
+def test_world_model_rollout_checkpointing_is_exact_and_saves_memory():
+    """Task 5 ran out of GPU memory because every rollout step keeps the activations of the whole window.
+    Gradient checkpointing must keep outputs/gradients identical and cut the saved activations."""
+    torch.manual_seed(0)
+    wm = WorldModel(WorldModelConfig(latent_channels=4, latent_size=8, patch=2, dim=64, depth=3, heads=4,
+                                     max_frames=8, cond_dim=8, noise_dim=4))
+    torch.nn.init.normal_(wm.head.weight, std=0.02)
+    ctx = torch.randn(2, 4, 4, 8, 8, requires_grad=True)
+    c = torch.randn(2, 8)
+
+    def rollout():
+        torch.manual_seed(1)  # same per-frame noise in both runs
+        seq = ctx
+        for _ in range(4):
+            seq = torch.cat([seq, wm(seq[:, -8:], c)[:, -1:]], dim=1)
+        return seq[:, 4:]
+
+    ref, b_ref = _saved_bytes(rollout)
+    ref.square().mean().backward()
+    g_ref = [ctx.grad.clone()] + [p.grad.clone() for p in wm.parameters()]
+    ctx.grad = None
+    wm.zero_grad(set_to_none=True)
+    wm.grad_checkpoint = True
+    out, b_ck = _saved_bytes(rollout)
+    out.square().mean().backward()
+    g_ck = [ctx.grad] + [p.grad for p in wm.parameters()]
+    assert torch.allclose(out, ref, atol=1e-6)
+    assert all(torch.allclose(a, b, atol=1e-6) for a, b in zip(g_ref, g_ck))
+    assert b_ck < 0.35 * b_ref, (b_ck, b_ref)
+
+
+def test_decoder_checkpointing_is_exact_and_saves_memory():
+    torch.manual_seed(0)
+    vae = VAE(VAEConfig(channels=(8, 16, 16), blocks=(1, 1, 1), mid_blocks=2, heads=2, expansion=2.0)).eval()
+    vae.requires_grad_(False)  # frozen decoder, gradient w.r.t. the latent (latent-GAN generator step)
+    z = torch.randn(2, 16, 8, 8, requires_grad=True)
+    ref, b_ref = _saved_bytes(lambda: vae.decode_normalized(z))
+    ref.square().mean().backward()
+    g_ref = z.grad.clone()
+    z.grad = None
+    vae.decoder.grad_checkpoint = True
+    out, b_ck = _saved_bytes(lambda: vae.decode_normalized(z))
+    out.square().mean().backward()
+    assert torch.allclose(out, ref, atol=1e-6) and torch.allclose(z.grad, g_ref, atol=1e-6)
+    assert b_ck < 0.35 * b_ref, (b_ck, b_ref)

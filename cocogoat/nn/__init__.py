@@ -17,5 +17,6 @@ from .layers import (  # noqa: F401
     lrelu,
     normalize_2nd_moment,
     resolution_stages,
+    run_block,
     zero_,
 )

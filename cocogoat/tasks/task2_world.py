@@ -461,7 +461,8 @@ def train_world_model(cfg: Task2Config, vae_path: Path, train: ClipBank, test: C
                 torch.save({"wm": wm.state_dict(), "wm_config": dataclasses.asdict(cfg.wm)}, rd.path / "wm_best.pt")
             rd.print(f"[wm eval {tag}] latent_mse model={np.mean(m['model_latent_mse']):.4f} "
                      f"copy={np.mean(m['copy_latent_mse']):.4f} psnr model={np.mean(m['model_psnr']):.2f} "
-                     f"copy={np.mean(m['copy_psnr']):.2f} vae_upper={np.mean(m['vae_psnr']):.2f}")
+                     f"decoded-copy={np.mean(m['copydec_psnr']):.2f} pixel-copy={np.mean(m['copypix_psnr']):.2f} "
+                     f"vae_upper={np.mean(m['vae_psnr']):.2f}")
             return m
 
         t_log = time.time()
@@ -527,13 +528,26 @@ def train_world_model(cfg: Task2Config, vae_path: Path, train: ClipBank, test: C
 
 @torch.no_grad()
 def evaluate_world_model(cfg: Task2Config, vae: VAE, wm: WorldModel, clips: torch.Tensor, device, rd: RunDir,
-                         tag: str) -> dict:
+                         tag: str, spans: dict | None = None) -> dict:
+    """Autoregressive rollouts on fixed held-out clips.
+
+    Returns per-horizon averages for every metric, plus ``per_clip[span][metric]``: per-clip averages over
+    each horizon span (``spans`` = {name: (first, last+1)} in generated-frame indices; "all" is always
+    included). Every model is evaluated on the same fixed clips, so per-clip values allow paired comparisons.
+    """
     from cocogoat.metrics.video import LPIPSMetric
 
     lp = LPIPSMetric(device, random_weights=cfg.metrics == "random")
     c, h = cfg.eval_context, cfg.eval_horizon
-    res = {k: [] for k in ["model_latent_mse", "copy_latent_mse", "model_psnr", "copy_psnr", "vae_psnr",
-                           "model_ssim", "copy_ssim", "model_lpips", "copy_lpips"]}
+    # Baselines. "copy" = repeat the last context frame:
+    #   copy_latent_mse   - in latent space (fair: same space as the model's prediction)
+    #   copydec_*         - the copied latent decoded by the same VAE (fair pixel-space baseline: any latent
+    #                       model, including a perfect "copy" predictor, pays the decoder's reconstruction error)
+    #   copypix_*         - the copied *real* frame (reference only: no latent model can reach it)
+    #   vae_psnr          - decoded ground-truth latents (upper bound of any latent model)
+    res = {k: [] for k in ["model_latent_mse", "copy_latent_mse", "model_psnr", "copydec_psnr", "copypix_psnr",
+                           "vae_psnr", "model_ssim", "copydec_ssim", "copypix_ssim", "model_lpips", "copydec_lpips",
+                           "copypix_lpips"]}
     per_clip = {k: [] for k in res}
     strips = []
     nb = max(1, min(cfg.eval_batch, 1024 // (c + h)))  # batched rollout; ~1k frames per pass for long horizons
@@ -547,24 +561,28 @@ def evaluate_world_model(cfg: Task2Config, vae: VAE, wm: WorldModel, clips: torc
         x_pred = decode_latents(vae, pred, cfg.amp, device)
         x_vae = decode_latents(vae, gt_z, cfg.amp, device)
         x_gt = x[:, c:]
-        x_copy = x[:, c - 1:c].expand_as(x_gt)
+        x_copypix = x[:, c - 1:c].expand_as(x_gt)
+        x_copydec = decode_latents(vae, z[:, c - 1:c], cfg.amp, device).expand_as(x_gt)
         for name, val in [("model_latent_mse", (pred - gt_z).square().mean(dim=(2, 3, 4))),
                           ("copy_latent_mse", (copy_z - gt_z).square().mean(dim=(2, 3, 4)))]:
             per_clip[name].append(val)
         flat = lambda t: t.flatten(0, 1)  # noqa: E731
         bsz = x_gt.shape[0]
-        per_clip["model_psnr"].append(psnr(flat(x_pred), flat(x_gt)).view(bsz, h))
-        per_clip["copy_psnr"].append(psnr(flat(x_copy), flat(x_gt)).view(bsz, h))
         per_clip["vae_psnr"].append(psnr(flat(x_vae), flat(x_gt)).view(bsz, h))
-        per_clip["model_ssim"].append(ssim(flat(x_pred), flat(x_gt)).view(bsz, h))
-        per_clip["copy_ssim"].append(ssim(flat(x_copy), flat(x_gt)).view(bsz, h))
-        per_clip["model_lpips"].append(lp(flat(x_pred), flat(x_gt)).view(bsz, h))
-        per_clip["copy_lpips"].append(lp(flat(x_copy), flat(x_gt)).view(bsz, h))
+        for name, xs in (("model", x_pred), ("copydec", x_copydec), ("copypix", x_copypix)):
+            per_clip[f"{name}_psnr"].append(psnr(flat(xs), flat(x_gt)).view(bsz, h))
+            per_clip[f"{name}_ssim"].append(ssim(flat(xs), flat(x_gt)).view(bsz, h))
+            per_clip[f"{name}_lpips"].append(lp(flat(xs), flat(x_gt)).view(bsz, h))
         if not strips:
             for j in range(min(max(4, cfg.gif_clips), bsz)):
                 strips += [x[j, :c].cpu(), x_gt[j].cpu(), x_pred[j].cpu()]
     for k in res:
         res[k] = torch.cat(per_clip[k]).mean(0).tolist()  # per-horizon averages
+    # per-clip averages over horizon spans (same fixed clips for every model => paired comparisons / CIs)
+    spans = {"all": (0, h), **(spans or {})}
+    keep = ("model_latent_mse", "copy_latent_mse", "model_psnr", "copydec_psnr", "model_lpips", "copydec_lpips")
+    res["per_clip"] = {name: {k: torch.cat(per_clip[k])[:, lo:hi].mean(1).tolist() for k in keep}
+                       for name, (lo, hi) in spans.items() if 0 <= lo < hi <= h}
     # visual strips: for 4 clips -> rows: context, ground truth future, predicted future
     rows = []
     for j in range(0, len(strips), 3):
@@ -602,14 +620,18 @@ def evaluate_world_model(cfg: Task2Config, vae: VAE, wm: WorldModel, clips: torc
 def write_wm_report(rd: RunDir, m: dict) -> None:
     h = m["horizon"]
     lines = ["# Task 2 - world model rollout metrics", "",
-             f"Context {m['context']} frames, autoregressive horizon {h}. 'copy' = repeat the last observed frame.",
-             "", "| t+k | latent MSE model | latent MSE copy | PSNR model | PSNR copy | PSNR VAE-recon (upper bound) |"
-             " SSIM model | SSIM copy | LPIPS model | LPIPS copy |", "|" + "---|" * 10]
+             f"Context {m['context']} frames, autoregressive horizon {h}. Baselines repeat the last observed frame: "
+             "'decoded copy' decodes its latent with the same VAE (the fair baseline: a latent model that predicts "
+             "'no motion' scores exactly this), 'pixel copy' repeats the real frame (reference only, out of reach of "
+             "any latent model), 'VAE-recon' decodes the ground-truth latents (upper bound).",
+             "", "| t+k | latent MSE model | latent MSE copy | PSNR model | PSNR decoded copy | PSNR pixel copy | "
+             "PSNR VAE-recon | SSIM model | SSIM decoded copy | LPIPS model | LPIPS decoded copy | LPIPS pixel copy |",
+             "|" + "---|" * 12]
     for k in range(h):
         lines.append(f"| {k + 1} | {m['model_latent_mse'][k]:.4f} | {m['copy_latent_mse'][k]:.4f} | "
-                     f"{m['model_psnr'][k]:.2f} | {m['copy_psnr'][k]:.2f} | {m['vae_psnr'][k]:.2f} | "
-                     f"{m['model_ssim'][k]:.3f} | {m['copy_ssim'][k]:.3f} | {m['model_lpips'][k]:.3f} | "
-                     f"{m['copy_lpips'][k]:.3f} |")
+                     f"{m['model_psnr'][k]:.2f} | {m['copydec_psnr'][k]:.2f} | {m['copypix_psnr'][k]:.2f} | "
+                     f"{m['vae_psnr'][k]:.2f} | {m['model_ssim'][k]:.3f} | {m['copydec_ssim'][k]:.3f} | "
+                     f"{m['model_lpips'][k]:.3f} | {m['copydec_lpips'][k]:.3f} | {m['copypix_lpips'][k]:.3f} |")
     (rd.path / "report.md").write_text("\n".join(lines) + "\n")
 
 

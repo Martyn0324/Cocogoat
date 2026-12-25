@@ -41,12 +41,9 @@ class LPIPSMetric(torch.nn.Module):
 
     def __init__(self, device="cuda", random_weights: bool = False):
         super().__init__()
-        import lpips
+        from cocogoat.losses.perceptual import build_lpips
 
-        if random_weights:
-            self.net = lpips.LPIPS(net="vgg", pretrained=False, pnet_rand=True, verbose=False)
-        else:
-            self.net = lpips.LPIPS(net="vgg", verbose=False)
+        self.net = build_lpips(random_backbone=random_weights, calibrated=not random_weights)
         self.net = self.net.to(device).eval().requires_grad_(False)
 
     def forward(self, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
