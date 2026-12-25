@@ -97,8 +97,8 @@ class Task3Config:
     max_steps: int = 0
     lr: tuple = (2e-4, 5e-5)
     beta2: tuple = (0.9, 0.99)
-    gamma_img: tuple = (2.0, 0.2)
-    gamma_lat: tuple = (1.0, 0.1)
+    gamma_img: tuple = (2.0, 2.0)           # held: the image critic diverged once a decaying gamma fell below ~0.4
+    gamma_lat: tuple = (1.0, 1.0)
     lat_weight: float = 1.0                  # generator weight of the latent critic
     ot_weight: tuple = (0.1, 0.01)           # OT penalty schedule (0 disables)
     ema_kimg: tuple = (10.0, 300.0)

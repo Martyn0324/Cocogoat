@@ -207,3 +207,13 @@ def test_d_step_reports_logit_level_and_pair_spread():
     st = tr.d_step({"img": real}, {"img": fake}, None, step=1)
     assert torch.isclose(st["img/pair_std"], (lr_ - lf_).std(), atol=1e-5)
     assert torch.isclose(st["img/logit_mean"], torch.cat([lr_, lf_]).mean(), atol=1e-5)
+
+
+def test_task3_holds_r1_r2_weights_constant():
+    """The Colab run's image critic diverged once gamma_img decayed below ~0.4, and a bench stress test
+    (gamma 2 -> 0.2 from a shared checkpoint) doubled the critic's pair spread and worsened FD."""
+    from cocogoat.tasks.task3_latent_gan import Task3Config
+
+    cfg = Task3Config()
+    assert cfg.gamma_img[0] == cfg.gamma_img[1] == 2.0
+    assert cfg.gamma_lat[0] == cfg.gamma_lat[1] == 1.0
