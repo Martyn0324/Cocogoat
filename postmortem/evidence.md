@@ -1,0 +1,87 @@
+# Post-mortem evidence (from Drive run folders, read 2026-12-25)
+
+## Task 1 (runs/task1, re-run WITH f336fd9 fixes, 3h, 27k steps, batch 256, RTX PRO 6000)
+- guard fired at step 100 (warm-up gap 3.48) -> gamma held at 2.0 for the WHOLE run (accidental ablation: constant gamma still collapses)
+- FID(10k)/P/R: 2.9k 79.7/.33/.063; 5.8k 52.9/.39/.131; 8.8k 42.2/.44/.115 (best; 50k FID 40.33); 11.8k 43.7/.45/.109;
+  14.8k 63.6/.37/.079; 17.8k 98.5/.37/.021; 20.8k 152/.35/.0008; 23.8k 173/.32/.0003; 26.8k 173/.22/0; final(50k) 168.7
+- train stats: d_loss & g_loss both >1.5 around 9k-14k (high-variance logits), late: d_loss 0.44, gap 2.2 (D winning)
+- schedules: lr 2e-4->5e-5, beta2 .9->.99, aug_p .2->.6, ema_kimg 10->300, reg_every 8, amp bf16, reg_fp32 False, compile True
+## Task 3 (runs/task3, VAE 2h + GAN 3h)
+- VAE 64px f8 c16 (8x8x16): PSNR 25.5, SSIM .889, LPIPS .096, rFID 33.3 (floor); posterior std 0.008 (normalised)
+- GAN FID 64.8 vs real; 27.2 vs decoded; P .29 R .14; 15.9k steps @1.5 it/s
+- img D: d_loss/g_loss explode late (13.5/16.0 at 15k) as gamma_img -> 0.2; lat D wins steadily (d_loss .15, gap 2.5)
+## Task 2 (shelter only; mmnist not run)
+- 5701 frames (271 cuts), train 5130/test 571; VAE PSNR 28.2 SSIM .85 LPIPS .28 rFID 273 (571 frames)
+- WM 19M params: tf_mse 0.002 (train) vs eval latent MSE t+1 0.039 (copy 0.020) -> worse than copy for t+1..t+5
+- overall latent MSE 0.231 vs copy 0.271; PSNR 24.6 vs copy 25.3 (copy uses REAL pixels: 49 dB at t+1; VAE upper bound 30.2)
+## Task 2.1 (shelter, 64 ctx + 64 gen, cross cuts)
+- base PSNR 13.7 / ltm 13.9 vs copy 19.1; latent MSE .843/.845 vs copy 1.08; differences = noise
+## Task 4 (FFHQ CLIP-cond, base 256 7h + SR 2h)
+- base FID 53->35->23->17->15->12.3->11.15->11.06 (still improving); FID_1024 11.4, P .80 R .30, patch FID 25.2
+- proj D always winning (d_loss ~.01, gap ~6); SR net 1.09M: +0.7 dB over bicubic, LPIPS .168 vs .304
+## Task 5 (Inter4K)
+- VAE 256px f8 c16: PSNR 25.7 LPIPS .187 rFID 51, seam_h 1.34 (!); VAE D ran away (d_loss .016, adv_w .02-.06)
+- world-GAN stage: CUDA OOM on the first batch even with 1 train clip -> NEVER TRAINED (make_batch decode with grad)
+
+## Task 5 OOM - measured root cause (CPU, saved-tensor meter, real Task 5 configs, per sample)
+fp32: G_img 0.334 GB, wm_rollout 3.267 GB, decode(256px) 0.959 GB, D_img(fake) 0.245 GB = 4.80 GB/sample
+bf16: G_img 0.185 GB, wm_rollout 2.250 GB, decode 0.569 GB, D_img 0.123 GB = 3.13 GB/sample -> 100 GB at batch 32
+GPU had 95 GB -> OOM on first G step, always. Rollout = 72%: each of 4 rollout steps re-runs the full
+sequence (5,6,7,8 frames = 26 frame-passes x 256 tokens) with grad, no KV cache. Fix: KV-cached rollout with
+detached history and/or checkpointing; decode only a subset with grad.
+FIX (Task 5): run_block checkpointing (WorldModel blocks + VAE decoder blocks), Task5Config.grad_checkpoint=True.
+Re-measured per sample: fp32 0.849 GB (27.2 GB @32), bf16 0.513 GB (16.4 GB @32): rollout 2.25 -> 0.116 GB (19x),
+decode 0.569 -> 0.089 GB. Tests: test_world_model_rollout_checkpointing_is_exact_and_saves_memory,
+test_decoder_checkpointing_is_exact_and_saves_memory (identical outputs/grads, <35% saved bytes).
+Also fixed: lpips vgg.pth legacy format refused by torch>=2.6 weights_only default on newer torch (build_lpips).
+
+## Task 2 WM trajectory (drive/task2_wm_metrics.jsonl, 17.2k steps)
+- test t+1 latent MSE: 0.028 (2.1k) 0.032 0.034 0.029 0.035 0.034 0.037 0.039 0.039 (final); copy 0.0197 throughout
+- mean over 41-step horizon: model 0.254 -> 0.231; copy 0.271 (model better only at long horizons: mean-reversion)
+- train tf_mse 0.016 -> 0.002; rollout_mse 0.031 -> 0.0009
+- WM is already residual (z_{t+1} = z_t + head, zero-init head = copy at init) -> learned deltas HURT on test from 2k steps
+- split is temporal: last 10% of the video = unseen ending scenes -> generalisation to new scenes from ~244 cuts
+- fix directions: pixel-space augmentation (crop/zoom/flip/colour, re-encode), frame-stride jitter, dropout,
+  smaller model, early stopping on held-out cuts from inside the training range; more video (user's call)
+
+## Task 3 GAN trajectory (drive/task3_gan_metrics.jsonl)
+- vs-decoded FID 56.5 (3.9k) 37.3 (7.8k) 27.1 (11.8k) 28.4 (15.7k) 27.2 final; P ~.55 R .17->.35
+- img critic d+g 1.6-1.7 until 6k; 1.9-2.7 6-10k (gamma_img .87->.45); 5.5,10,16,13,39,101 after (gamma .36->.2, aug .5->.6)
+- lat critic gap .55 -> 2.52 monotonically; fake latent mean/std/batch-div match real exactly (no collapse)
+- per-class grid: diverse within class (unlike Task 1) -> quality problem, not collapse
+- OT (z'-z)^2 rose .79 -> 1.56 as ot_w decayed .1 -> .01 (2.0 = independent): OT inactive late
+
+## VAE stage metrics (vae_metrics.json, downloaded 2026-12-25)
+- task3/vae: psnr 25.48, ssim 0.889, lpips 0.0963, rfid 33.28 (n=2000 holdout vs its recons), seams v/h 1.049/1.069 (real 1.036/1.019). 16 latent channels.
+- task5/vae: psnr 25.73, ssim 0.813, lpips 0.187, rfid 51.22 (n=2000), seams v/h 0.947/1.339 (real 1.001/1.006) -> visible horizontal latent-cell seams.
+- (task2 or 2.1 video VAE: psnr 28.18, lpips 0.283, rfid 273 at n=571 - small-n, other domain)
+- Task 3 GAN best FID vs real 63.8 (10k) vs decoder rFID 33.3 (n=2000): decoder ceiling is roughly half the gap.
+- LDM reference (verified from CompVis configs autoencoder_kl_32x32x4.yaml / _64x64x3.yaml): disc_weight 0.5, kl_weight 1e-6, disc_start 50001. Ours: adv_weight 0.1, kl 1e-3.
+
+## Decoder seams (2026-12-25)
+- Code fact: ResidualUp shortcut = repeat_interleave(channels) then pixel_shuffle. When cout*4/cin = 2 (256->128, 128->64),
+  pixel_shuffle puts input channel 2c in the top row of each 2x2 block and 2c+1 in the bottom row; the two columns are copies.
+  ResidualDown shortcut mirrors it (averages within a row, keeps rows apart). Rows and columns are not treated alike.
+- Bench VAE f4 (32,64,128) at step 1000, 512 test images: seam_v 1.45, seam_h 0.94 at cell 4; at cell 2: seam_v 1.41, seam_h 0.82.
+  Real: 1.00 everywhere. Early-training signature of the shortcut (columns duplicated). Direction opposite to task5/vae (seam_h 1.34).
+  Not yet shown that the asymmetry causes the trained Task 5 seams. Track seams across bench checkpoints.
+
+## Stress test of the pixel critic (32 px bench, branched from c100 step 3500; 2026-12-25)
+Arms: S0 control (gamma 2, p ramp 0.2->0.6), S1 gamma 0.2, S2 p 0.8, S3 gamma 0.2 + p 0.8.
+step 4000: FD 405/415/387/400; pair_std 0.31/0.64/0.25/0.49; logit level -0.87/-2.14/-0.64/-1.50; d+g 1.44/1.62/1.42/1.49
+step 4500: FD 359/383/379/389; pair_std 0.28/0.71/0.21/0.53; overfit gap 0.16/0.34/0.13/0.30; phi norm 11.7/18.5/10.5/15.7
+S2 to 5500: pair_std 0.20, d+g 1.40, FD 344 (healthy).
+Reading: low gamma doubles the pair spread, grows features and logit level, raises overfitting, worsens FD.
+High augmentation does none of this at this scale. Matches Task 3 (image critic exploded after gamma decay).
+
+## VAE adversarial weight A/B (forked at step 1000, adv starts 1050)
+step 1500: 0.1 -> PSNR 19.49 LPIPS 0.213 FD 688 | 0.5 -> 18.58 0.231 730
+step 2000: 0.1 -> PSNR 19.66 LPIPS 0.199 FD 564 | 0.5 -> 19.00 0.214 534
+
+### Correction (21:50 UTC): FD does not separate the stress arms
+step 5000: FD S0 354.4 / S1 344.7 / S2 361.7 / S3 343.5 (low-gamma arms now best); S2 reached 327 at 6000.
+At 4000-4500 the low-gamma arms had worse FD; by 5000 they are ahead. Bench FD (small eval set) is too noisy to
+rank these arms. What stays consistent from 4000 to 5000: low gamma doubles pair_std (0.28 vs 0.71 at 5000),
+doubles the overfit gap (0.14 vs 0.31) and grows the logit level (-0.83 vs -2.27).
+Commit 0d0b7af's message says low gamma "gave a worse FD": that holds at 4000/4500 only. The case for holding
+gamma rests on the Colab divergence (Task 3 image critic) plus these critic-health signals, not on bench FD.
