@@ -113,7 +113,12 @@ class AdversarialTrainer:
                 lf_ = critic.head(enc_f, cc)
             loss = rpgan_d_loss(lr_, lf_)
             stats[f"{slot.name}/d_loss"] = loss.detach()
-            stats[f"{slot.name}/gap"] = (lr_.detach().float() - lf_.detach().float()).mean()
+            lr_d, lf_d = lr_.detach().float(), lf_.detach().float()
+            stats[f"{slot.name}/gap"] = (lr_d - lf_d).mean()
+            # health: spread of the real-fake differences (noise when large with a small gap), and the logits'
+            # common level, which the RpGAN loss leaves free to drift
+            stats[f"{slot.name}/pair_std"] = (lr_d - lf_d).std()
+            stats[f"{slot.name}/logit_mean"] = torch.cat([lr_d, lf_d]).mean()
             if do_reg:
                 r1 = gradient_penalty(lr_, list(enc_r.values())).mean()
                 reg = r1

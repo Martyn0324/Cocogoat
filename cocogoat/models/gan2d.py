@@ -191,11 +191,17 @@ class Discriminator(nn.Module):
         if self.mbstd is not None:
             h = self.mbstd(h)
         h = lrelu(self.final_conv(h))
-        return lrelu(self.fc(h.flatten(1)))
+        # The head runs in fp32 even under autocast: the RpGAN loss only sees real-fake logit differences, so
+        # nothing anchors the logits' common level; once it drifts, bf16 (8 significant bits) would round the
+        # logits in steps that swamp those differences. The head is tiny, so fp32 costs nothing measurable.
+        with torch.autocast(device_type=h.device.type, enabled=False):
+            return lrelu(self.fc(h.flatten(1).float()))
 
     def forward(self, x: torch.Tensor, c: torch.Tensor | None = None) -> torch.Tensor:
         phi = self.features(x)
-        logit = self.out(phi).squeeze(1)
-        if self.cmap.enabled and c is not None:
-            logit = logit + (phi * self.cmap(c)).sum(dim=1) / math.sqrt(self.feat_dim)
+        with torch.autocast(device_type=phi.device.type, enabled=False):
+            phi = phi.float()
+            logit = self.out(phi).squeeze(1)
+            if self.cmap.enabled and c is not None:
+                logit = logit + (phi * self.cmap(c).float()).sum(dim=1) / math.sqrt(self.feat_dim)
         return logit

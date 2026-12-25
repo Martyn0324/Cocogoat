@@ -171,3 +171,39 @@ def test_vae_floor_scores_decoded_reals_against_reals_at_eval_size():
     assert m_same["vae_floor_n_fake"] == 10000
     assert m_same["vae_floor_fid"] < 0.01
     assert abs(m_shift["vae_floor_fid"] - 4 * 0.5 ** 2) < 0.05  # ||mean shift||^2 in 4 dims
+
+
+def test_critic_logits_stay_exact_under_bf16_autocast_when_their_level_drifts():
+    """RpGAN only sees logit differences, so nothing anchors the critic's output level. If the level drifts
+    (simulated: output bias 1000), a bf16 output layer rounds logits to steps of 4-8 and the real-fake
+    differences drown; the head must run in fp32."""
+    torch.manual_seed(0)
+    _, d = tiny_gd(32, num_classes=3)
+    with torch.no_grad():
+        d.out.bias.fill_(1000.0)
+    x = torch.randn(8, 3, 32, 32)
+    c = torch.randint(0, 3, (8,))
+    with torch.no_grad():
+        ref = d(x, c)
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            low = d(x, c)
+    assert low.dtype == torch.float32
+    diff_ref, diff_low = ref - ref.mean(), low - low.mean()  # the part RpGAN sees
+    # the trunk still runs in bf16, so allow its error, but not rounding of a ~1000 logit (step 4-8)
+    assert (diff_low - diff_ref).abs().max() < 0.25 * diff_ref.std() + 0.05
+
+
+def test_d_step_reports_logit_level_and_pair_spread():
+    from cocogoat.tasks.task1_gan64 import PixelCritic
+    from cocogoat.train.adversarial import AdversarialTrainer, CriticSlot, make_adam
+
+    torch.manual_seed(0)
+    _, d = tiny_gd(32)
+    slot = CriticSlot("img", PixelCritic(d, "", 0.0), make_adam(d.parameters(), 1e-4, 0.99), gamma=1.0)
+    tr = AdversarialTrainer([slot], torch.device("cpu"), amp=False, reg_every=4)
+    real, fake = torch.randn(8, 3, 32, 32), torch.randn(8, 3, 32, 32)
+    with torch.no_grad():
+        lr_, lf_ = d(real), d(fake)
+    st = tr.d_step({"img": real}, {"img": fake}, None, step=1)
+    assert torch.isclose(st["img/pair_std"], (lr_ - lf_).std(), atol=1e-5)
+    assert torch.isclose(st["img/logit_mean"], torch.cat([lr_, lf_]).mean(), atol=1e-5)
