@@ -142,6 +142,14 @@ def smoke_config(cfg: Task3Config) -> Task3Config:
     return cfg
 
 
+def vae_floor_metrics(ev_real: ImageEvaluator, ev_decoded: ImageEvaluator) -> dict:
+    """FID/KID/precision/recall of decoded reals (the decoder's ceiling) against the reals, scored on the decoded
+    evaluator's feature subsample, i.e. at the same sample size as a periodic evaluation (FID is biased upward
+    at small n, so the floor must be measured at the n the generator is measured at)."""
+    m = ev_real.score_features(ev_decoded.real_sub)
+    return {f"vae_floor_{k}": m[k] for k in ("fid", "kid_x1000", "precision", "recall", "n_fake")}
+
+
 class LatentCritic(Critic):
     keys = ("lat",)
 
@@ -319,6 +327,9 @@ def train_latent_gan(cfg: Task3Config, vae_path: Path, images: np.ndarray, label
             m = ev.score_features(feats)
             m_dec = get_evaluator("decoded").score_features(feats)
             m.update({f"vs_decoded_{k}": v for k, v in m_dec.items() if k in ("fid", "kid_x1000", "precision", "recall")})
+            if "floor" not in evaluator:  # decoded reals vs reals, once (same features every time)
+                evaluator["floor"] = vae_floor_metrics(ev, get_evaluator("decoded"))
+            m.update(evaluator["floor"])
             m.update(seam_ratio(sample_fn(512), vae.cfg.downsample))  # latent-cell seams of the fakes (1.0 = none)
             m.update(step=step, kimg=nimg / 1000, hours=clock.now() / 3600, eval_seconds=time.time() - t0, tag=tag)
             rd.log_metrics(kind="eval", **m)

@@ -154,3 +154,20 @@ def test_lpips_linear_weights_load_on_current_torch():
     fresh = build_lpips(random_backbone=True, calibrated=False)
     w0 = torch.cat([lin.model[-1].weight.flatten() for lin in fresh.lins])
     assert not torch.allclose(w, w0)
+
+
+def test_vae_floor_scores_decoded_reals_against_reals_at_eval_size():
+    from cocogoat.metrics.fid import ImageEvaluator
+    from cocogoat.tasks.task3_latent_gan import vae_floor_metrics
+
+    g = torch.Generator().manual_seed(0)
+    real = [torch.randn(2000, 4, generator=g) for _ in range(5)]
+    same = [torch.randn(2000, 4, generator=g) for _ in range(5)]
+    shifted = [torch.randn(2000, 4, generator=g) + 0.5 for _ in range(5)]
+    ident = lambda x: x  # noqa: E731
+    ev_real = ImageEvaluator(ident, iter(real), pr_size=10000)
+    m_same = vae_floor_metrics(ev_real, ImageEvaluator(ident, iter(same), pr_size=10000))
+    m_shift = vae_floor_metrics(ev_real, ImageEvaluator(ident, iter(shifted), pr_size=10000))
+    assert m_same["vae_floor_n_fake"] == 10000
+    assert m_same["vae_floor_fid"] < 0.01
+    assert abs(m_shift["vae_floor_fid"] - 4 * 0.5 ** 2) < 0.05  # ||mean shift||^2 in 4 dims
