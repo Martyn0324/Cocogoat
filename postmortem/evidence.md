@@ -27,7 +27,7 @@
 fp32: G_img 0.334 GB, wm_rollout 3.267 GB, decode(256px) 0.959 GB, D_img(fake) 0.245 GB = 4.80 GB/sample
 bf16: G_img 0.185 GB, wm_rollout 2.250 GB, decode 0.569 GB, D_img 0.123 GB = 3.13 GB/sample -> 100 GB at batch 32
 GPU had 95 GB -> OOM on first G step, always. Rollout = 72%: each of 4 rollout steps re-runs the full
-sequence (5,6,7,8 frames = 26 frame-passes x 256 tokens) with grad, no KV cache. Fix: KV-cached rollout with
+sequence (4, 5, 6 and 7 frames = 22 frame-passes x 256 tokens) with grad, no KV cache. Fix: KV-cached rollout with
 detached history and/or checkpointing; decode only a subset with grad.
 FIX (Task 5): run_block checkpointing (WorldModel blocks + VAE decoder blocks), Task5Config.grad_checkpoint=True.
 Re-measured per sample: fp32 0.849 GB (27.2 GB @32), bf16 0.513 GB (16.4 GB @32): rollout 2.25 -> 0.116 GB (19x),
@@ -181,6 +181,11 @@ gamma rests on the Colab divergence (Task 3 image critic) plus these critic-heal
   | total | ~3,220 | ~1,840 | ~1,340 |
 
   2.4x fewer FLOPs per step in all (an estimate; GPU time also depends on kernel sizes and memory traffic).
+- Saved activations per clip with the KV-cached rollout (same meter, bf16, real config, max_frames 7;
+  bench/t5_mem.py reproduces the old loop's 2.250 GiB first): rollout 0.806 GiB without checkpointing, 0.037 with
+  (old loop: 2.250 / 0.116). Per clip with G_img 0.185, decode 0.569 / 0.089 and D_img 0.123: 1.68 GiB without
+  checkpointing (54 GiB at batch 32), 0.43 GiB with (14 GiB at batch 32). Recompute saved by turning it off:
+  world-model rollout forward 129 + one 256 px decode 46 = 175 GFLOPs of ~1,340 (13%).
 - Device memory: the uint8 frame bank was 68,400 training frames x 3 x 256 x 256 = 13.4 GB; the latent bank is
   68,400 x 2 x 16 x 32 x 32 x 2 bytes = 4.5 GB (fp16). The frames are read from the memory-mapped array in chunks.
 - Task 5 smoke run (fake clips, CPU) end to end: data -> VAE -> world GAN -> SR -> final evaluation, 33 s

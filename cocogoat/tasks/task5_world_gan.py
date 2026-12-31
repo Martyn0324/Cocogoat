@@ -341,8 +341,8 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
         D_lat, D_img, D_T = Discriminator(cfg.D_lat).to(device), Discriminator(cfg.D_img).to(device), \
             Discriminator(cfg.D_T).to(device)
         E_img, E_wm = EMA(G_img), EMA(G_wm)
-        # Without this the generator step needs ~3.1 GB of saved activations per clip in bf16 (100 GB at batch
-        # 32: the rollout re-runs the whole window with grad at every step, and the 256 px decode follows).
+        # Saved activations per clip in bf16 (CPU meter): 0.43 GB with checkpointing, 1.68 GB without (~54 GB at
+        # batch 32; before the KV-cached rollout it was 3.1 GB, 100 GB at batch 32, and ran out of memory).
         G_wm.grad_checkpoint = vae.decoder.grad_checkpoint = cfg.grad_checkpoint
         rd.print(f"G_img {count_params(G_img) / 1e6:.1f}M, G_wm {count_params(G_wm) / 1e6:.1f}M, D_lat "
                  f"{count_params(D_lat) / 1e6:.1f}M, D_img {count_params(D_img) / 1e6:.1f}M, D_T "

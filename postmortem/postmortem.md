@@ -211,7 +211,8 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
 1. *Out of memory* (established): measured on CPU with a saved-tensor meter on the real configs, per clip in
    bf16: generator 0.19 GB, world-model rollout 2.25 GB, 256 px decode 0.57 GB, critic 0.12 GB = 3.1 GB (100 GB
    at batch 32). Each rollout step re-runs the whole window with gradients. Fixed: gradient checkpointing of the
-   world-model and decoder blocks (identical outputs and gradients, tested): 0.51 GB per clip, 16 GB at batch 32.
+   world-model and decoder blocks (identical outputs and gradients, tested): 0.51 GB per clip, 16 GB at batch 32;
+   with the KV-cached rollout (below) 0.43 GB per clip, 14 GB at batch 32.
 2. *The world model's long generations used untrained temporal positions* (established, same bug as Task 2):
    fixed (window = ctx + roll - 1, the positions training supervises).
 3. *Undertrained VAE* (established): at 256 px it ran 1.3-1.8 it/s and got 7,500 steps in 1.5 h, against 39.5k
@@ -240,7 +241,7 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
 the frames no longer sit on the GPU (13.4 GB of uint8 frames -> 4.5 GB of fp16 latents). The whole pipeline now has
 an end-to-end smoke test (fake clips, 33 s on CPU).
 
-**Expected result.** The world-GAN stage trains at batch 32 (~16 GB of activations; the frame bank drops from
+**Expected result.** The world-GAN stage trains at batch 32 (~14 GB of activations; the frame bank drops from
 13.4 GB to 4.5 GB) with up to ~2.4x more steps per hour than without the cache and the latent bank (a FLOP count:
 the wall-clock gain on the GPU will be smaller wherever kernels are memory-bound). The VAE needs several times its
 1.5 h at 256 px; the seams fade with training (Task 3's VAE) or with the resize up-sampler if its A/B confirms it.
@@ -268,8 +269,11 @@ forward 1x, backward 2x, checkpoint recompute +1x; evidence.md). Per training cl
 rollout went from 63% of the step to 48%, and the encoder's 502 GFLOPs (27% after the cache) went to zero. What is
 left: rollout 48%, 256 px decodes 24%, critics 20%, first-frame generator 8%. The rollout's share is now mostly its
 own backward pass, which any trainer pays. Remaining levers, in order of size:
-1. *Proposal:* with the 9 GB the latent bank frees, try `grad_checkpoint = False` (saves the world-model and
-   decoder recompute: ~13% of the step) if the Colab GPU's memory allows; measure the peak memory first.
+1. *Proposal:* `grad_checkpoint = False` saves the world-model and decoder recompute (~13% of the step). With the
+   KV cache the activations without checkpointing are 1.68 GB per clip, ~54 GB at batch 32 (*measured*: the
+   rollout's share fell from 2.25 to 0.81 GB), against ~14 GB with it; that may fit a 95 GB GPU next to the
+   4.5 GB latent bank and the models, but transient peaks are not in this count. Keep it on for the first rerun;
+   to try it, check `torch.cuda.max_memory_allocated()` over the first steps.
 2. *Proposal:* the real frame decoded for D_img each step (92 GFLOPs, 7%) is a fixed function of a stored
    latent, so it could be decoded once to a uint8 memory map on disk (~27 GB with mirror images). Small gain.
 

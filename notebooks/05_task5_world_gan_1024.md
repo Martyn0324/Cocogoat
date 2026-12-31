@@ -49,7 +49,7 @@ Image batches and clip batches are mixed in one run, so the same generator serve
 ## After the post-mortem (December 2026)
 
 The world-GAN stage ran out of GPU memory at the first batch (3.1 GB of saved activations per clip). It now
-recomputes world-model and decoder activations in the backward pass (0.51 GB per clip), rolls out with a
+recomputes world-model and decoder activations in the backward pass (0.43 GB per clip), rolls out with a
 key/value cache, and encodes the training frames once instead of every step (`precompute_latents`): about 2.4x
 fewer FLOPs per step, and 4.5 GB of latents on the GPU instead of 13.4 GB of frames. The world model's first
 predictions in a generated video are now trained too (`wm_mse_ctx` in the logs). Give the VAE stage a much longer
