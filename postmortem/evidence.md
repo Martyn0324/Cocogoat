@@ -445,3 +445,29 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   profile).
 - Reading: caching decoded reals (they come from stored posteriors) would save at most ~9%, and the posterior
   samples would become means: not worth it. The image critic is the largest part of the step.
+
+## f8 VAE: up-sampler and crop A/B (bench/vae_bench.py; Task 3/5's latent shape; 2026-12-31; interim)
+- Why: the resize up-sampler and crop training were measured on an f4 bench VAE (V0, V_resize, V_crop32). Tasks 3
+  and 5 use f8 (64 px -> 8x8 latents; 256 px -> 32x32). These arms repeat both tests at f8.
+- t3/V8_sub, t3/V8_res: V0's args except `--channels 32,64,128,128 --blocks 1,1,1,1` (f8, 16 latent channels) and
+  `--steps 3000 --eval_every 1000`, with `--up subpixel` or `--up resize`; same seed. The critic starts at step 1050.
+  t3/V8_crop: V8_res's args + `--crop 32 --steps 12000` (4x4 latent crops; the critic starts at step 4200).
+- Compute per image and step (`flops/bench_step_flops.py <channels> <up>`, scratchpad): sub-pixel 10.19 / 11.97
+  GFLOP (critic off / on), resize 11.32 / 13.11 (+11% / +9.5%), resize on 32 px crops 2.83 / 4.03.
+  Cumulative: V8_crop step 4000 = V8_res step 1000 (1.00x); V8_crop step 7000 = V8_res step 2000 (0.95x).
+
+| arm (step) | compute, GFLOP per image | PSNR | LPIPS | FD (floor 123.1) | seams v/h: cell 8; 4; 2 |
+|---|---|---|---|---|---|
+| V8_sub (1000) | 10.2k | 16.91 | 0.314 | 1797.5 | 1.75/1.80; 1.81/1.33; 1.11/1.12 |
+| V8_res (1000) | 11.3k | 18.44 | 0.270 | 571.5 | 1.04/0.88; 0.96/0.84; 0.77/0.74 |
+| V8_crop (1000) | 2.8k | 17.43 | 0.314 | 699.6 | |
+| V8_crop (2000) | 5.7k | 18.40 | 0.265 | 489.3 | |
+| V8_crop (3000) | 8.5k | 18.99 | 0.236 | 378.0 | |
+
+- Real test images: cell 8 1.03/1.00, cell 4 1.00/1.00, cell 2 1.00/1.00.
+- Step 1000 (before the critic): resize leads by 1.5 dB, LPIPS 0.270 vs 0.314, FD 572 vs 1797, for 11% more
+  compute. The sub-pixel decoder has seams at the 8 px latent cell (+75-80%) and at 4 px; resize has none at 8 px.
+  Resize's jumps across 2 px cell edges are ~25% smaller than elsewhere (0.77/0.74; f4 arm at step 1000:
+  0.98/0.89): a 2 px periodic pattern, to check at step 2000.
+- Crops: V8_crop at step 3000 (0.75x the compute of V8_res at step 1000) already leads it (18.99 vs 18.44 dB,
+  LPIPS 0.236 vs 0.270, FD 378 vs 572). Steps 4000 and 7000 decide.
