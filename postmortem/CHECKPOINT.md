@@ -99,9 +99,11 @@ running in the priority order of $S/cpu_prio.txt; one-off python processes take 
   both, R 0.30 vs 0.27; C_trans behind until 2500. Table in evidence.md; report Task 1 updated; ported (above).
 - t3/V_crop32 (vae_bench, V0's args + `--crop 32 --steps 12000 --eval_every 1000`): started by $S/vcrop_watch.sh
   once V_resize has stopped (memory), snapshots steps 4000/8000 into t3/V_crop32_s4000/_s8000 with seam_check
-  (log $S/vcrop_orch.log), stops it at 8000. Compare at equal compute and schedule progress: crop step 4000 vs
-  V0 step 1000, crop 8000 vs V0 2000 (V0 numbers above). If crops match or beat V0, set `vae_crop` for Task 5
-  (128) and say so in the report (Task 5 review, "Image quality" item 2); if not, say that.
+  (log $S/vcrop_orch.log), stops it at 8000. FLOP-matched (evidence.md "VAE crop training"): crop step 4000 =
+  V0 step 1000 (0.98x), crop step 7000 = V0 step 2000 (0.94x). INTERIM: crop 4000 = 25.01 dB / LPIPS 0.072 /
+  FD 92 vs V0 1000 = 20.43 / 0.187 / 463 (and beats V0 2000). Decide at crop 7000 (~13:40 UTC; critic on from
+  4200): if it still beats V0 2000 (22.03 / 0.126 / 209), set `c.vae_crop = 128` in task5 `_vae_stage()` (test:
+  the smoke stage trains on crops), report "Image quality" item 2 + run plan step 3 + Results row 5, evidence.
 Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 1000, t5ctx (4 runs).
 
 - t3/V8_sub and t3/V8_res (vae_bench, f8 = Task 3's latent shape 8x8x16: --channels 32,64,128,128 --blocks
@@ -110,6 +112,10 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   with seams.json (cells 8, 4, 2), stops each at 2000. Question: does the f4 result (resize sharper, no seams)
   transfer to f8, the latent shape Tasks 3 and 5 use? Compare psnr/lpips/fd at equal steps (compute differs
   by the decoder's up-sampling cost: see vae_cost.py --up) and the seam ratios.
+- t3/V8_crop (V8_res's args + --crop 32 --steps 12000): $S/v8crop_watch.sh (log $S/v8crop_watch.log; in
+  relaunch.sh) starts it with the V8 arms, snapshots 4000/7000 (seams.json), stops at 7000. FLOP-matched to
+  V8_res: crop 4000 = V8_res 1000 (1.00x), crop 7000 = V8_res 2000 (0.95x). Question: Task 3's VAE (f8, 64 px)
+  on 32 px crops (attention sees 4x4 instead of 8x8 latents in training).
 - t4/S_sub and t4/S_res (sr_bench, 2000 steps, eval every 500, --up subpixel / resize; same training stream:
   the bench reseeds after building the net). Lowest priority in cpu_prio.txt, started 11:15 UTC (paused until a
   slot frees). No resume support: after a worker restart, start them again from scratch (same command; see
