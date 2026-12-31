@@ -159,6 +159,61 @@ class ClipBank:
         return cls(seqs.reshape(s * t, *seqs.shape[2:]), np.repeat(np.arange(s), t), device)
 
 
+class LatentClipBank:
+    """Clips of pre-computed latents: ClipBank + encode(), with the encoder run once per frame.
+
+    For a frozen encoder that returns posterior means, encoding every frame (and its mirror image, for the x-flip)
+    once gives the same training latents as encoding sampled pixel clips at every step, so the training step needs
+    no encoder pass and the device holds latents instead of uint8 frames. sample_clips draws its random numbers
+    in the same order as ClipBank.sample_clips, so a run sees the same clips and flips.
+
+    ``frames``: uint8 (N,H,W,3) array (a memory map is fine: it is read in chunks) with segment ids (N,).
+    ``encode``: (B,3,H,W) floats in [-1,1] -> (B,C,h,w) latents. Latents are stored in ``dtype`` (float16 keeps
+    normalised latents to ~3 significant digits, as fine as the bf16 encoder output under autocast).
+    """
+
+    def __init__(self, frames, segment_ids: np.ndarray, encode, device="cuda", xflip: bool = True,
+                 chunk: int = 256, dtype: torch.dtype = torch.float16):
+        self.device = torch.device(device)
+        self.seg = torch.as_tensor(np.asarray(segment_ids), device=self.device)
+        self._starts = {}
+        self.z = None
+        n = len(frames)
+        with torch.no_grad():
+            for i in range(0, n, chunk):
+                x = torch.from_numpy(np.ascontiguousarray(frames[i:i + chunk])).to(self.device)
+                x = ClipBank.to_float(x.permute(0, 3, 1, 2))
+                zs = [encode(x)] + ([encode(x.flip(3))] if xflip else [])
+                zc = torch.stack(zs, 1).to(dtype)                    # (b, 1 or 2, C, h, w)
+                if self.z is None:
+                    self.z = torch.empty((n, *zc.shape[1:]), dtype=dtype, device=self.device)
+                self.z[i:i + zc.shape[0]] = zc
+
+    def __len__(self) -> int:
+        return self.seg.shape[0]
+
+    valid_starts = ClipBank.valid_starts
+
+    def sample_clips(self, batch: int, length: int, xflip: bool = True,
+                     generator: torch.Generator | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+        """(B, T, C, h, w) float32 latents and the segment id of each clip."""
+        starts = self.valid_starts(length)
+        if len(starts) == 0:
+            raise ValueError(f"no clip of length {length} fits inside a segment")
+        pick = starts[torch.randint(len(starts), (batch,), device=self.device, generator=generator)]
+        idx = pick[:, None] + torch.arange(length, device=self.device)[None]
+        if xflip:
+            if self.z.shape[1] < 2:
+                raise ValueError("this bank was built without mirrored latents (xflip=False)")
+            flip = (torch.rand(batch, device=self.device, generator=generator) < 0.5).long()
+        else:
+            flip = torch.zeros(batch, dtype=torch.long, device=self.device)
+        return self.z[idx, flip[:, None]].float(), self.seg[pick]
+
+    def nbytes(self) -> int:
+        return self.z.numel() * self.z.element_size()
+
+
 def frames_to_segments(frames: np.ndarray, test_fraction: float = 0.1) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Cut detection + temporal train/test split. Returns (segment_ids, train_mask, cuts)."""
     cuts = detect_cuts(frames)

@@ -370,16 +370,20 @@ class WorldModel(nn.Module):
         return out, {"t": t0 + t_new, "kv": kv_out, "mem": mem[:, -1].reshape(b, k_dec, c, h, w)}
 
     def rollout_cached(self, context: torch.Tensor, steps: int, cond: torch.Tensor | None = None,
-                       noise: torch.Tensor | None = None) -> torch.Tensor:
+                       noise: torch.Tensor | None = None, return_context: bool = False):
         """rollout() for sequences that fit the window (context + steps - 1 <= max_frames, or rotary positions):
         the same predictions with a key/value cache, i.e. one forward over the context and then one per new
         frame (a rollout of k steps from c frames costs c + k - 1 frame-passes instead of k*c + k*(k-1)/2).
-        noise: optional (B, context + steps - 1, N, noise_dim), one draw per frame (default: fresh draws)."""
+        noise: optional (B, context + steps - 1, N, noise_dim), one draw per frame (default: fresh draws).
+        return_context: also return the teacher-forced predictions the context pass makes anyway (frames
+        1..c-1 from the real frames before them), at no extra cost: (preds, context_preds)."""
         t_ctx = context.shape[1]
         out, state = self.forward_cached(context, None, cond, None if noise is None else noise[:, :t_ctx])
+        ctx_preds = out[:, :-1]
         preds = [out[:, -1:]]
         for s in range(1, steps):
             nz = None if noise is None else noise[:, t_ctx + s - 1:t_ctx + s]
             out, state = self.forward_cached(preds[-1], state, cond, nz)
             preds.append(out)
-        return torch.cat(preds, dim=1)
+        preds = torch.cat(preds, dim=1)
+        return (preds, ctx_preds) if return_context else preds

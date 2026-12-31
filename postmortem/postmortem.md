@@ -24,7 +24,7 @@ the CPU benches that produced the new measurements are in `bench/`.
 | 2.1 Long-term memory | No measurable difference | Comparison had no confidence intervals | Same memorisation as Task 2 (rotary time positions, so not the position bug) | Paired bootstrap CIs; validation-chosen checkpoints (done) | A meaningful A/B once the base model beats copy |
 | 3. Latent GAN | FID 64.8 vs reals, 27.2 vs decoded reals; stalled from 11.8k steps | Image critic diverged; decoder floor high | Established: image critic diverged once its R1/R2 weight decayed (gamma 2 -> 0.2). Likely: the VAE decoder (rFID 33) caps FID vs reals | gamma held (done, 0d0b7af); longer VAE budget | Training keeps improving after 12k steps; FID vs decoded reals below 27; FID vs reals limited by the VAE until its decoder improves |
 | 4. 1024 px GAN | FID_1024 11.4 (base 11.06, still falling) | Base still improving at the end; SR only +0.7 dB over bicubic | Established: base stage budget-limited. The SR's small PSNR gain is by design (L1 + LPIPS loss): LPIPS 0.304 -> 0.168 | More base hours (user's budget); no change to the gamma schedules | Lower FID along the observed curve (11.15 -> 11.06 over the last hour: slow gains) |
-| 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32) | Gradient checkpointing, 0.51 GB per clip (done, tested); window fix (done) | Trains at batch 32 in ~16 GB. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling; row seams 1.34) |
+| 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32). Also: the first frames of generated videos came from outputs training never reached | Gradient checkpointing, 0.51 GB per clip (done, tested); window fix (done); context loss (done, tested); KV-cached rollout + pre-encoded latents: ~2.4x fewer FLOPs per step, 9 GB less GPU memory (done, tested) | Trains at batch 32 (~16 GB of activations), up to ~2.4x more steps per hour. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling; row seams 1.34) |
 
 ## Colab run plan (in this order; the budgets are yours)
 
@@ -214,8 +214,25 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
    `VAEConfig.up = "resize"`): nearest-neighbour + 3x3 conv up-sampling, which has no sub-pixel weights (a constant
    input gives a constant output). Its bench A/B against the current decoder (same settings and seed) is running.
 
-**Expected result.** The world-GAN stage trains (16 GB at batch 32). The VAE needs several times its 1.5 h at
-256 px; the seams fade with training (Task 3's VAE) or with the resize up-sampler if its A/B confirms it.
+5. *The first frames of every generated video came from outputs that training never reached* (established;
+   small measured effect). Training rollouts start from 4 real frames, so the losses reach outputs 3..6 only;
+   generate() starts a video from one frame, so its first 3 predictions come from outputs 0..2 (unit test: zero
+   gradient there). Fixed: the context pass already computes those outputs, and they now get the MSE anchor
+   (teacher-forced, the same schedule as the rollout anchor; `wm_mse_ctx` in the logs). On a CPU proxy (MSE only,
+   two seeds) this lowers the error of a video's first 3 frames by 2.1% (seed spread 0.3%) and the evaluation
+   protocol's by 0.7%; without it the first generated frame is no better than copying the input frame
+   (0.0217 vs 0.0216). The critics still judge only outputs 3..6 (see the review below).
+
+**Efficiency** (same results, tested): the training rollout uses a key/value cache (7 frame-passes instead of
+22), and the training frames are encoded once, with their mirror images, instead of twice per step
+(`precompute_latents`, default on). Estimated FLOPs per training clip and step: ~3,220 -> ~1,340 (2.4x fewer);
+the frames no longer sit on the GPU (13.4 GB of uint8 frames -> 4.5 GB of fp16 latents). The whole pipeline now has
+an end-to-end smoke test (fake clips, 33 s on CPU).
+
+**Expected result.** The world-GAN stage trains at batch 32 (~16 GB of activations; the frame bank drops from
+13.4 GB to 4.5 GB) with up to ~2.4x more steps per hour than without the cache and the latent bank (a FLOP count:
+the wall-clock gain on the GPU will be smaller wherever kernels are memory-bound). The VAE needs several times its
+1.5 h at 256 px; the seams fade with training (Task 3's VAE) or with the resize up-sampler if its A/B confirms it.
 
 ## Cross-cutting fixes
 

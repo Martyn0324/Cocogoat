@@ -1,5 +1,7 @@
 """CPU tests for the VAE, world model and video utilities."""
 
+import math
+
 import numpy as np
 import torch
 
@@ -552,3 +554,130 @@ def test_cached_rollout_matches_the_full_recompute_with_fewer_flops():
                 wm.rollout_cached(ctx, steps, c, noise)
         frames_full = sum(range(4, 4 + steps))  # 4 + 5 + ... frame-passes
         assert cached.get_total_flops() < 1.2 * (4 + steps - 1) / frames_full * full.get_total_flops()
+
+
+def test_world_model_loss_is_unchanged_by_the_cached_rollout():
+    import torch.nn.functional as F
+
+    import cocogoat.tasks.task2_world as t2
+
+    torch.manual_seed(0)
+    cfg = t2.Task2Config()
+    cfg.amp, cfg.rollout_fraction = False, 0.5
+    wm = WorldModel(WorldModelConfig(latent_channels=4, latent_size=4, patch=2, dim=32, depth=2, heads=2,
+                                     max_frames=cfg.clip_len - 1))
+    with torch.no_grad():
+        for p in wm.parameters():
+            p.add_(torch.randn_like(p) * 0.1)
+    z = torch.randn(4, cfg.clip_len, 4, 4, 4)
+    z_in = z + 0.05 * torch.randn_like(z)
+    loss, stats = t2.world_model_loss(cfg, wm, z, z_in, torch.device("cpu"))
+    # the loss as it was computed before the cache: k forwards over the growing sequence
+    k, br = cfg.rollout_k, 2
+    seq, preds = z_in[:br, :cfg.clip_len - k], []
+    for _ in range(k):
+        preds.append(wm(seq)[:, -1:])
+        seq = torch.cat([seq, preds[-1]], dim=1)
+    ro = F.mse_loss(torch.cat(preds, 1), z[:br, cfg.clip_len - k:])
+    tf = F.mse_loss(wm(z_in[:, :-1]), z[:, 1:])
+    assert abs(float(loss) - float(tf + cfg.rollout_weight * ro)) < 1e-5
+    assert abs(stats["rollout_mse"] - float(ro)) < 1e-6
+
+
+def test_task5_trains_every_output_that_a_generated_video_uses():
+    """generate() starts a video from ONE frame, so its first predictions come from outputs 0..ctx-2. The
+    self-forcing rollout loss (from ctx real frames) never reaches those outputs; the context term does."""
+    from cocogoat.tasks.task5_world_gan import context_mse
+
+    torch.manual_seed(0)
+    ctx, roll = 4, 4
+    wm = WorldModel(WorldModelConfig(latent_channels=4, latent_size=4, patch=2, dim=32, depth=2, heads=2,
+                                     max_frames=ctx + roll - 1))
+    with torch.no_grad():
+        for p in wm.parameters():
+            p.add_(torch.randn_like(p) * 0.1)
+    z = torch.randn(2, ctx + roll, 4, 4, 4)
+
+    preds, ctx_preds = wm.rollout_cached(z[:, :ctx], roll, return_context=True)
+    assert torch.allclose(ctx_preds, wm(z[:, :ctx])[:, :-1], atol=1e-5)  # the teacher-forced predictions
+    assert torch.allclose(preds, wm.rollout_cached(z[:, :ctx], roll), atol=1e-6)
+
+    # a probe added to every output position tells which outputs a loss supervises
+    probe = torch.zeros(2, ctx + roll - 1, 4, 4, 4, requires_grad=True)
+    plain = wm.forward_cached
+
+    def probed(z_new, state=None, *a, **k):
+        t0 = 0 if state is None else state["t"]
+        out, st = plain(z_new, state, *a, **k)
+        return out + probe[:, t0:t0 + out.shape[1]], st
+
+    wm.forward_cached = probed
+    preds, ctx_preds = wm.rollout_cached(z[:, :ctx], roll, return_context=True)
+    extra = {"preds": preds, "target": z[:, ctx:], "ctx_preds": ctx_preds, "ctx_target": z[:, 1:ctx]}
+    roll_mse = (extra["preds"] - extra["target"]).square().mean()
+    g_old = torch.autograd.grad(roll_mse, probe, retain_graph=True)[0].flatten(2).norm(dim=2).sum(0)
+    g_new = torch.autograd.grad(roll_mse + context_mse(extra), probe)[0].flatten(2).norm(dim=2).sum(0)
+    assert (g_old[:ctx - 1] == 0).all() and (g_old[ctx - 1:] > 0).all()  # outputs 0..ctx-2: no signal before
+    assert (g_new > 0).all()                                                # every output position now
+    # one real frame of context: nothing to add
+    one = {"preds": preds, "ctx_preds": ctx_preds[:, :0], "ctx_target": z[:, 1:1]}
+    assert float(context_mse(one)) == 0.0
+
+
+def test_latent_clip_bank_gives_the_latents_of_encoding_each_sampled_clip():
+    """Task 5's pre-encoded bank must reproduce ClipBank.sample_clips + encode: same clips, same flips (the
+    encoder's own mirror image, not a flipped latent grid), up to float16 storage."""
+    from cocogoat.data.video import LatentClipBank
+    from cocogoat.tasks.task5_world_gan import _Rows
+
+    torch.manual_seed(0)
+    vae = VAE(VAEConfig(channels=(8, 16), blocks=(1, 1), mid_blocks=1, latent_channels=4, heads=2)).eval()
+    rng = np.random.default_rng(0)
+    frames = rng.integers(0, 256, (60, 16, 16, 3), dtype=np.uint8)
+    seg = np.repeat(np.arange(4), 15)
+    keep = np.flatnonzero(seg != 1)  # a non-contiguous subset, read row by row as from a memory map
+    enc = vae.encode_normalized
+    pix = ClipBank(frames[keep], seg[keep], "cpu")
+    lat = LatentClipBank(_Rows(frames, keep), seg[keep], enc, "cpu", chunk=7)
+    assert len(lat) == len(pix) == 45 and lat.z.dtype == torch.float16 and lat.z.shape[1] == 2
+    torch.manual_seed(1)
+    x = pix.sample_clips(6, 5)
+    with torch.no_grad():
+        want = enc(x.flatten(0, 1)).view(6, 5, *lat.z.shape[2:])
+    torch.manual_seed(1)
+    z, segs = lat.sample_clips(6, 5)
+    assert z.dtype == torch.float32 and z.shape == want.shape
+    assert (z - want).abs().max() <= 1e-3 * want.abs().max()
+    # the flips were real: flipped clips differ from the unflipped latents of the same frames
+    torch.manual_seed(1)
+    starts = pix.valid_starts(5)
+    pick = starts[torch.randint(len(starts), (6,))]
+    flip = torch.rand(6) < 0.5
+    assert flip.any() and (~flip).any()
+    idx = pick[:, None] + torch.arange(5)[None]
+    assert torch.equal(z, lat.z[idx, flip.long()[:, None]].float())
+    assert torch.equal(segs, pix.seg[pick])
+    assert not torch.allclose(lat.z[:, 0].float(), lat.z[:, 1].float().flip(-1), atol=1e-2)  # not a grid flip
+    nf = LatentClipBank(_Rows(frames, keep), seg[keep], enc, "cpu", xflip=False)
+    assert nf.z.shape[1] == 1 and nf.sample_clips(2, 5, xflip=False)[0].shape == (2, 5, *lat.z.shape[2:])
+
+
+def test_task5_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
+    """Offline Task 5 on tiny synthetic clips: data -> VAE -> world GAN (pre-encoded latents, KV-cached rollouts,
+    context loss) -> SR -> final evaluation with videos."""
+    import json
+
+    import cocogoat.tasks.task5_world_gan as t5
+    from cocogoat.data.inter4k import make_fake_clips
+
+    monkeypatch.setattr(t5, "LOCAL_CACHE", tmp_path / "cache")  # the decoded-clip cache is keyed by clip count
+    make_fake_clips(tmp_path / "clips", n=4, frames=60, size=(160, 96))
+    run = tmp_path / "run"
+    t5.main(["--smoke", "--local_clips", str(tmp_path / "clips"), "--run_dir", str(run), "--device", "cpu"])
+    rows = [json.loads(line) for line in (run / "worldgan" / "metrics.jsonl").read_text().splitlines()]
+    train = [r for r in rows if r.get("kind") == "train"]
+    assert train and all(r["wm_mse_ctx"] > 0 and math.isfinite(r["wm_mse"]) for r in train)
+    assert (run / "worldgan" / "world_gan.pt").exists()
+    final = json.loads((run / "eval" / "final_metrics.json").read_text())
+    assert math.isfinite(final["image_fid_1024"]) and "video_mean_abs_frame_diff_256" in final
+    assert list((run / "eval" / "videos").glob("*.mp4"))

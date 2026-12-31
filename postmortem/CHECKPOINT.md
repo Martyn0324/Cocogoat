@@ -1,64 +1,67 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~06:40 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~07:45 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
-Read `postmortem_draft.md` (findings, being folded into `postmortem.md`) and `evidence.md` (raw numbers) next.
+Read `postmortem.md` (the final report; sections marked "running" wait for bench results) and `evidence.md`
+(raw numbers). `postmortem_draft.md` is the superseded draft (delete it once postmortem.md is final).
 `bench/` = CPU test benches.
 
 ## Request being worked on (user asleep; full autonomy granted 2026-12-31 ~06:35 UTC)
 GOAL: make each of the five tasks work (Task 5 unifies all). Milestones, in order:
 1. Final post-mortem report `postmortem/postmortem.md`: for every task the most likely root cause of each
    failure, the fix, and the expected result with the fix. Update notebooks (+ their .md guides) and README.
-   Commit and push (checkpoint).
+   Commit and push (checkpoint). STATUS: report committed (712b8fb) with running experiments marked; notebooks
+   and README not yet updated.
 2. Then verify proposed changes with small CPU tests (no GPU here; fewest iterations), debug failures to root
    cause, commit/push what is proven.
 3. Then review Task 5's world model: strengths/weaknesses, bottlenecks (compute/memory big-O), visual appeal,
    control over features (style, strokes, colours, objects, background, expressions); find the bottleneck and
-   move it.
+   move it. STATUS: cost profile measured (evidence.md "Task 5 compute"); KV-cached rollout implemented and
+   tested (3.1x fewer rollout FLOPs); review text not written yet.
 Rules: pre-trained classifiers/embeddings OK (VGG, Inception, CLIP, ResNet features); no pre-trained generative
 models, no distillation, no human evaluation, no checkpoint choice on test data. No training on the user's
 machine; small CPU tests here; real training is the user's on Colab (the user decides budgets). Check library
 versions before using an API. Never commit Drive IDs, personal paths or dataset contents.
 
-## Commits
-Earlier sessions: ca72dff, 0d0b7af, 7d24e3c. This session: 1837e6e (Task 2/5 trained-position window,
-validation-based checkpoints, WM dropout, asymmetric VAE decoder option, benches). See `git log`.
+## Commits this session
+1837e6e (window fix, validation checkpoints, dropout, asymmetric decoder), d9bca15 (notes), 712b8fb (report,
+ResizeUp option `VAEConfig.up="resize"`, `WorldModel.forward_cached/rollout_cached`, benches), then the Task 5
+commit after it (see `git log`): context loss (`context_mse`: the outputs that start a generated video), KV-cached
+training rollouts in Task 2 and Task 5, `LatentClipBank` (`Task5Config.precompute_latents`), end-to-end Task 5
+smoke test, bench/wm_t5ctx_bench.py (2 seeds: -2.1% error on a video's first 3 frames), evidence.md cost tables.
 
-## Findings so far (details in postmortem_draft.md / evidence.md)
-- Task 2: evaluation used untrained temporal positions (fixed, tested); memorisation (19M params / 5,130 frames)
-  -> validation-based checkpoint selection (fixed), dropout option; proxy arms decide the Colab override.
-- Task 5: OOM fixed earlier (gradient checkpointing). Its VAE got only 7,500 steps at 256 px (Task 3's: 39.5k at
-  64 px), LPIPS still falling -> undertrained. Bench VAE shows row seams 1.33 at step 1000 (Task 5: 1.34);
-  Task 3's VAE (39.5k steps) ~1.05: seams look like an early-training artifact (checking at 2000/3000 steps).
-- Task 4: base stage budget-limited (FID still falling); critic logs give no reason to change gamma schedules.
-- Task 1: within-class collapse after ~9k steps; NOT reproduced on 32 px benches (uncond and c100, 6000 steps).
-  Task 3 (class-conditional G and critics, same labels) did not collapse: counterevidence for "collapse by
-  conditioning". Bench A/B control vs transitional running.
-- Task 3: image critic diverged as gamma_img decayed (gamma now held, 0d0b7af); A/B on the f4 VAE running.
-
-## Running jobs (scratchpad /tmp/claude-0/s/896917236125/scratchpad = $S; lost if the container dies)
-Orchestrator scripts in $S (each runs in the background and logs what it starts):
-- wm_orchestrate.sh: wm_posthoc.py per Task 2 proxy run (wm/P32, P256, P2048, P32drop) when wm.pt appears ->
-  $S/wm/<run>/posthoc.json; then starts wm/P32small (dim96 heads3) and wm/P32noflip (--no_flip).
-- t3_orchestrate.sh: when t3/V0 (bench f4 VAE, 3000 steps) saves step 2000 -> snapshot t3/V0_s2000, export
-  t3/V0_s2000_vae.pt, start t3/L_def (gamma img 2->0.2, lat 1->0.1) and t3/L_hold (2/1 constant), 4000 steps,
-  then seam_check on the snapshot.
-- t1_orchestrate.sh: after t4/S_def (SR bench) logs step 1000 it kills S_def and starts t1/C_ctrl (gan_bench
-  --classes 100); when wm/P32small finishes it starts t1/C_trans (--transition 0.1 0.3, two-branch).
-Viewers: `python bench/wmshow.py "$S/wm/P*/log.jsonl"`, `python bench/lshow.py "$S/t3/L_*/log.jsonl"`,
-`python bench/show.py "$S/t1/C_*/log.jsonl"`; seams: `python bench/seam_check.py <run>/resume.pt --data <npy>`.
-Data: $S/data/anime64_dedup.npy (17,029 public CC0 anime faces, huggan/anime-faces deduplicated; NOT the
-user's data), $S/data/mnist.
+## Running jobs ($S = /tmp/claude-0/s/896917236125/scratchpad; lost if the container dies)
+A worker restart at ~08:00 UTC killed every background job; they were relaunched from their resume.pt files
+(benches save one at each evaluation). $S/cpu_sched.sh (log $S/cpu_sched.log) keeps 4 benches running in the
+priority order of $S/cpu_prio.txt (SIGSTOP/SIGCONT); one-off python processes take a slot first. Relaunch it with
+`cd $S && setsid nohup ./cpu_sched.sh > /dev/null 2>&1 < /dev/null &`.
+- t3/L_hold (lgan_bench, gamma held 2/1) and t3/L_def (gamma 2->0.2, 1->0.1), 4000 steps, on
+  t3/V0_s2000_vae.pt. Compare: `python bench/lshow.py "$S/t3/L_*/log.jsonl"`. ~5 s/step on a shared core.
+- t3/V_resize (vae_bench --up resize, same args/seed as t3/V0). $S/vres_orchestrate.sh (log $S/vres_orch.log)
+  snapshots steps 1000/2000, runs seam_check, then kills the run. Baseline V0 (subpixel): step 1000 psnr 20.43
+  lpips 0.187 fd 463, seams c4 [0.997, 1.327]; step 2000 psnr 22.03 lpips 0.126 fd 209, seams c4 [1.141, 1.308].
+- pan/A65 (wm_pan_bench --max_frames 65): Task 2 proxy with a strong copy baseline (copy 0.023).
+- t1/C_ctrl (gan_bench --classes 100, 4000 steps; resumes at 3000); $S/t1b_orchestrate.sh starts t1/C_trans
+  (--transition 0.1 0.3) when C_ctrl ends. Compare: `python bench/show.py "$S/t1/C_*/log.jsonl"`.
+Done: wm/P2048, P256, P32 post-hoc (posthoc.json), t4/S_def step 1000, t5ctx (4 runs, $S/t5ctx_show.py).
+Note: on Moving MNIST the window fix's rollout gain holds for P2048 only (ro mean 1.027 -> 0.963); P256 1.200 ->
+1.211 and P32 1.248 -> 1.331 (worse); t+1 at context 42 improves in all three (-7.2%, -6.2%, -3.0%). Report it.
 
 ## Next steps
-1. Read posthoc.json files; finish Task 2 numbers (OPEN-NUMBERS in the draft); pick WM_OVERRIDE; apply
-   `$S/edit_nb02.py '<override json>' '<why>'` (adds WM_OVERRIDE + re-run note + best-val results cell).
-2. Seams at V0 step 2000/3000 (OPEN-SEAMS). L_def vs L_hold (lshow.py). C_ctrl vs C_trans.
-3. Write postmortem.md (fold the draft; root cause / fix / expected result per task), notebooks, README;
-   pytest; commit; push.
-4. Then milestone 2 and 3 above.
+1. When results land: fill "running" items in postmortem.md (Task 2 pan proxy -> expected result + WM_OVERRIDE;
+   Task 3 L_def vs L_hold; seams A/B -> recommend up="resize" or not; Task 1 C_ctrl vs C_trans).
+2. Apply `$S/edit_nb02.py '<override json>' '<why>'` (notebook 02: WM_OVERRIDE + re-run note + best-val cell);
+   other notebooks' budget notes (Task 5 VAE budget; Task 3 VAE budget); README section linking the report.
+3. Task 5 smoke run end to end on CPU (never ran past the OOM on Colab): fake clips are in $S/t5smoke/clips
+   (cocogoat.data.inter4k.make_fake_clips); run `python -m cocogoat.tasks.task5_world_gan --smoke --local_clips
+   $S/t5smoke/clips --run_dir $S/t5smoke/run --device cpu`.
+4. Write the Task 5 review (milestone 3) into postmortem.md; full pytest before the final commit (~45 min).
+5. Task 5 still decays gamma_lat and gamma_T 1.0 -> 0.1 (Task 3's failure pattern): decide after L_def/L_hold.
 
 ## Bench operation notes
-- venv: /root/cocovenv/bin/python (torch 2.16.0+cpu). 4 cores, 13.35 GiB cgroup limit; ~1.5 GB per wm/GAN
-  bench, ~2 GB VAE, ~3 GB latent GAN. Pin with `taskset -c`. Bench default --data paths are stale: pass --data.
-- Never sleep > ~110 s in a foreground Bash call (120 s tool timeout); use background waiters.
-- py-spy is installed in the venv: `py-spy dump --pid <pid> --locals` shows a run's current step.
+- venv: /root/cocovenv/bin/python (torch 2.16.0+cpu). 4 cores, 13.35 GiB cgroup limit (the OOM killer takes the
+  largest process: it killed L_def once at ~13.9 GB total RSS). ~1.5 GB per wm/GAN bench, ~2 GB VAE bench, ~3 GB
+  latent-GAN bench. Bench default --data paths are stale: pass --data.
+- Background tasks die at their timeout (max 2 h): launch long-lived orchestrators with
+  `setsid nohup ./x.sh > log 2>&1 < /dev/null &`.
+- Never sleep > ~110 s in a foreground Bash call; use background waiters.
+- py-spy is installed in the venv: `py-spy dump --pid <pid>` shows where a run is.

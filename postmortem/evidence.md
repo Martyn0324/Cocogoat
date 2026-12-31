@@ -137,10 +137,56 @@ gamma rests on the Colab divergence (Task 3 image critic) plus these critic-heal
   SR x4 1.09M / 285.9 (measured at 64 -> 256 px and scaled by 16; at 1024 px output its 128-channel activations are
   ~0.5 GB each in fp32: the first, unscaled attempt was killed by the container's memory limit).
 - Generator forward per training clip: 476.5 GFLOPs, 85% of it the 4 rollout calls (windows of 4, 5, 6, 7 frames:
-  22 frame-passes for 4 new frames; a KV cache would make it 4).
+  22 frame-passes for 4 new frames; a KV cache makes it 7: the 4 context frames once, then one pass per new
+  input frame).
 - Inference per 1024 px video frame (7-frame window): 460.7 GFLOPs: SR 62%, world model 28%, decode 10%.
 - KV-cached rollout (WorldModel.rollout_cached, bench/wm_cache_bench.py): real Task 5 world model, ctx 4 + roll 4,
   batch 1, CPU fp32, one thread: 404.3 -> 128.8 GFLOPs (3.14x fewer), 5.60 -> 1.92 s (2.9x faster), max |difference|
   1.7e-6 (weights perturbed off the zero-initialised head). Unit test: outputs (atol 1e-5) and parameter gradients
   (relative error < 1e-5, with and without block checkpointing) match the full recompute for learned positions,
   conditioning + per-frame noise, and rotary positions with a sliding window past max_frames.
+
+## Task 5: outputs that start a generated video (bench/wm_t5ctx_bench.py)
+- Training rollouts start from ctx = 4 real frames, so the loss reaches outputs 3..6 only; generate() starts from
+  one frame, so a video's first 3 predictions come from outputs 0..2 (tested: the rollout loss gives them zero
+  gradient; the context term, task5_world_gan.context_mse, reaches them).
+- Slow-pan proxy (wm_pan_bench data), world model dim 128 / depth 3 (0.9M), MSE only (no critics), 1500 steps,
+  256 unseen test shots, two seeds each (seed 0 / seed 1):
+
+  | arm | first 3 generated frames (from 1 frame) | 7-frame generation | Task 5 eval protocol (4 real + 4) |
+  |---|---|---|---|
+  | rollout loss only (as before) | 0.0668 / 0.0670 | 0.1487 / 0.1503 | 0.0611 / 0.0609 |
+  | + context term (the fix) | 0.0654 / 0.0656 | 0.1472 / 0.1484 | 0.0607 / 0.0605 |
+  | copy last frame | 0.0755 | 0.1869 | 0.1041 |
+
+  First generated frame: 0.0217 / 0.0214 without the term (copy: 0.0216), 0.0211 / 0.0210 with it. The fix is
+  worth -2.1% on the first 3 frames on both seeds (seed-to-seed spread 0.3%), at no extra compute (the context
+  pass computes those outputs anyway).
+
+## Task 5: training step cost after the KV cache, and the pre-encoded latent bank
+- Every make_batch call encoded the sampled real clips (B x 8 frames at 256 px) with the frozen VAE encoder, twice
+  per step (critic step and generator step): 2 x 8 x 31.4 = 502 GFLOPs per clip and step. LatentClipBank encodes
+  every training frame and its mirror image once (posterior means, so the latents are the same; tested against
+  ClipBank.sample_clips + encode with the same random draws, to float16 storage).
+- Estimated FLOPs per training clip and step from the measured component costs (forward 1x, backward 2x, block
+  checkpointing +1x recompute; critics with lazy R1/R2 every 8 steps):
+
+  | part | before | + KV cache | + latent bank |
+  |---|---|---|---|
+  | world-model rollout (critic step forward; generator step forward + recompute + backward) | 2,024 | 644 | 644 |
+  | VAE encoder on the real clips | 502 | 502 | 0 |
+  | 256 px decodes (generated first frame with gradients, one real frame without) | 323 | 323 | 323 |
+  | three critics | ~270 | ~270 | ~270 |
+  | first-frame generator G_img | 104 | 104 | 104 |
+  | total | ~3,220 | ~1,840 | ~1,340 |
+
+  2.4x fewer FLOPs per step in all (an estimate; GPU time also depends on kernel sizes and memory traffic).
+- Device memory: the uint8 frame bank was 68,400 training frames x 3 x 256 x 256 = 13.4 GB; the latent bank is
+  68,400 x 2 x 16 x 32 x 32 x 2 bytes = 4.5 GB (fp16). The frames are read from the memory-mapped array in chunks.
+- Task 5 smoke run (fake clips, CPU) end to end: data -> VAE -> world GAN -> SR -> final evaluation, 33 s
+  (tests/test_world.py::test_task5_smoke_run_goes_end_to_end).
+
+## Task 4/5 SR cost per stage (FlopCounterMode, 64 -> 256 px measured, x16 = 256 -> 1024 px; 285.9 GFLOPs)
+- LR body (12 blocks at 256 px) 72.8 (25.5%) + body_out 10.9 (3.8%); up1 conv 29.0 (10.1%); 2 refine blocks at
+  512 px 18.4 (6.4%); up2 conv (3x3, 64 -> 4x64 channels at 512 px) 77.3 (27.0%); 2 refine blocks at 1024 px 73.6
+  (25.7%); output conv 3.6 (1.3%). The last x2 stage is 54% of the SR; the 12 low-resolution blocks are 29%.

@@ -39,7 +39,7 @@ import torch
 import torch.nn.functional as F
 
 from cocogoat.data.inter4k import decode_clips, download_clips, make_fake_clips
-from cocogoat.data.video import ClipBank
+from cocogoat.data.video import ClipBank, LatentClipBank
 from cocogoat.metrics.fid import frechet_distance, gaussian_stats, kid, precision_recall
 from cocogoat.metrics.video import psnr
 from cocogoat.models.gan2d import Discriminator, DiscriminatorConfig
@@ -164,6 +164,7 @@ class Task5Config:
     reg_every: int = 8
     amp: bool = True
     grad_checkpoint: bool = True           # recompute world-model / decoder activations in backward (memory)
+    precompute_latents: bool = True        # encode the training frames (and mirror images) once, not every step
     # ---- SR (Task 4 trainer on Inter4K HR frames) ----
     sr: SRConfig = field(default_factory=SRConfig)
     sr_hours: float = 2.0
@@ -215,6 +216,29 @@ def smoke_config(cfg: Task5Config) -> Task5Config:
 # --------------------------------------------------------------------------------------
 # data
 # --------------------------------------------------------------------------------------
+
+class _Rows:
+    """Rows `idx` of an (N, ...) array, read on demand (a memory map stays on disk until indexed)."""
+
+    def __init__(self, arr, idx: np.ndarray):
+        self.arr, self.idx = arr, np.asarray(idx)
+
+    def __len__(self) -> int:
+        return len(self.idx)
+
+    def __getitem__(self, k) -> np.ndarray:
+        return np.asarray(self.arr[self.idx[k]])
+
+
+def context_mse(extra: dict) -> torch.Tensor:
+    """MSE of the world model's teacher-forced predictions inside the real context (outputs 0..ctx-2).
+
+    A generated video starts from ONE frame (generate()), so these outputs make its first ctx-1 predictions,
+    and the self-forcing rollout (outputs ctx-1 onwards) never supervises them."""
+    if extra["ctx_preds"].shape[1] == 0:
+        return extra["preds"].new_zeros(())
+    return (extra["ctx_preds"] - extra["ctx_target"]).square().mean()
+
 
 def prepare_data(cfg: Task5Config, rd: RunDir, device):
     cache = LOCAL_CACHE / "inter4k"
@@ -286,7 +310,19 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
         n_clips = int(seg.max()) + 1
         train_clips = n_clips - cfg.holdout_clips
         train_mask = seg < train_clips
-        bank = ClipBank(np.asarray(low[train_mask]), seg[train_mask], device)
+        train_idx = np.flatnonzero(train_mask)
+        if cfg.precompute_latents:
+            # The VAE is frozen and encode() returns posterior means, so each training latent can be computed once
+            # (and once for its mirror image, the x-flip). This takes the encoder out of the training step (2 x B x
+            # T frames per step: ~30% of its FLOPs once the rollout is KV-cached) and keeps latents on the device
+            # instead of uint8 frames (950 x 72 frames at 256 px: 13.4 GB of frames, 4.5 GB of fp16 latents).
+            t0 = time.time()
+            with autocast(device, cfg.amp):
+                bank = LatentClipBank(_Rows(low, train_idx), seg[train_mask], vae.encode_normalized, device)
+            rd.print(f"encoded {len(bank)} training frames (+ mirror images) in {time.time() - t0:.0f} s: "
+                     f"{bank.nbytes() / 2**30:.2f} GB of latents")
+        else:
+            bank = ClipBank(np.asarray(low[train_mask]), seg[train_mask], device)
         test = ClipBank(np.asarray(low[~train_mask]), seg[~train_mask], device)
         emb_t = torch.from_numpy(emb).to(device)
         T = cfg.ctx + cfg.roll
@@ -345,6 +381,8 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             return perturb(c, cfg.cond_noise) if perturbed else F.normalize(c, dim=-1)
 
         def sample_clips(b):
+            if cfg.precompute_latents:  # same random draws as below: same clips and flips, already encoded
+                return bank.sample_clips(b, T)
             starts = bank.valid_starts(T)
             pick = starts[torch.randint(len(starts), (b,), device=device)]
             idx = pick[:, None] + torch.arange(T, device=device)[None]
@@ -353,7 +391,13 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             x = torch.where(flip[:, None, None, None, None], x.flip(4), x)
             return x, bank.seg[pick]
 
-        def rollout(g_wm, ctx_z, steps, c):
+        def rollout(g_wm, ctx_z, steps, c, return_context=False):
+            if ctx_z.shape[1] + steps - 1 <= cfg.wm.max_frames:  # training rollouts: no sliding, so a key/value
+                # cache gives the same predictions with ctx+roll-1 frame-passes instead of roll*ctx+roll(roll-1)/2
+                preds, ctx_preds = g_wm.rollout_cached(ctx_z, steps, c, return_context=True)
+                seq = torch.cat([ctx_z, preds.float()], dim=1)
+                return (preds.float(), seq, ctx_preds.float()) if return_context else (preds.float(), seq)
+            assert not return_context, "context predictions need the cached (non-sliding) rollout"
             seq, preds = ctx_z, []
             for _ in range(steps):
                 nxt = g_wm(seq[:, -cfg.wm.max_frames:], c)[:, -1:].float()
@@ -368,14 +412,17 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
 
         def make_batch(g_img, g_wm, with_grad: bool):
             x, segs = sample_clips(cfg.batch)
-            z = encode(x)
+            z = x if cfg.precompute_latents else encode(x)
             c = clip_cond(segs)
             ctx_z = z[:, :cfg.ctx] + cfg.ctx_noise * torch.randn_like(z[:, :cfg.ctx])
             ctxm = torch.enable_grad() if with_grad else torch.no_grad()
             noise = torch.randn(cfg.batch, lc, ls, ls, device=device)
             with ctxm, autocast(device, cfg.amp):
                 zi = g_img(noise, torch.randn(cfg.batch, cfg.G_img.z_global_dim, device=device), c).float()
-                preds, seq = rollout(g_wm, ctx_z, cfg.roll, c)
+                # Videos start from ONE frame (generate()), so the outputs at positions 0..ctx-2 make the first
+                # predictions of every generated video; the rollout alone never supervises them. The context
+                # pass computes them anyway: they get the MSE anchor below (teacher-forced, as in Task 2).
+                preds, seq, ctx_preds = rollout(g_wm, ctx_z, cfg.roll, c, return_context=True)
                 xi = decode(zi).float()
             real_seq = torch.cat([z[:, :cfg.ctx], z[:, cfg.ctx:]], dim=1)
             j = torch.randint(T, (cfg.batch,), device=device)
@@ -389,7 +436,8 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                     "img": x_real_dec, "win": windows(real_seq)}
             fake = {"lat": torch.cat([zi, pred_frames]), "img": xi, "win": windows(fake_seq)}
             cond = {"lat": torch.cat([c, c]), "img": c, "T": c.repeat_interleave(cfg.roll, 0)}
-            extra = {"preds": preds, "target": z[:, cfg.ctx:], "zi": zi, "noise": noise}
+            extra = {"preds": preds, "target": z[:, cfg.ctx:], "ctx_preds": ctx_preds, "ctx_target": z[:, 1:cfg.ctx],
+                     "zi": zi, "noise": noise}
             return real, fake, cond, extra
 
         H = cfg.eval_horizon
@@ -410,7 +458,9 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
         def real_frame_feats(n=5000):
             if "f" not in real_feats:
                 idx = torch.randint(len(bank), (n,), device=device)
-                fs = [feat(bank.to_float(bank.frames[idx[i:i + 250]])).cpu().numpy() for i in range(0, n, 250)]
+                rows = _Rows(low, train_idx)  # pixel frames from the (memory-mapped) array: the bank may hold latents
+                fs = [feat(ClipBank.to_float(torch.from_numpy(rows[idx[i:i + 250].cpu().numpy()]).to(device)
+                                             .permute(0, 3, 1, 2))).cpu().numpy() for i in range(0, n, 250)]
                 real_feats["f"] = np.concatenate(fs)
             return real_feats["f"]
 
@@ -498,8 +548,9 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             real, fake, cond, extra = make_batch(G_img, G_wm, with_grad=True)
             adv, g_stats = trainer.g_adversarial_loss(real, fake, cond)
             mse = (extra["preds"] - extra["target"]).square().mean()
+            mse_ctx = context_mse(extra)
             ot = (extra["zi"] - extra["noise"]).square().mean()
-            loss = adv + mse_w * mse + ot_w * ot
+            loss = adv + mse_w * (mse + mse_ctx) + ot_w * ot
             opt_G.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(list(G_img.parameters()) + list(G_wm.parameters()), 10.0)
@@ -512,7 +563,8 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             n_log += 1
             if step % cfg.log_every == 0:
                 dt = time.time() - t_log
-                stats = {**to_floats(d_stats), **to_floats(g_stats), "wm_mse": float(mse), "mse_w": mse_w,
+                stats = {**to_floats(d_stats), **to_floats(g_stats), "wm_mse": float(mse.detach()),
+                         "wm_mse_ctx": float(mse_ctx.detach()), "mse_w": mse_w,
                          "ot": float(ot), "ot_w": ot_w, "lr": lr,
                          "it_per_s": n_log / max(dt, 1e-9)}
                 bad = bad + 1 if not all(math.isfinite(v) for v in stats.values()) else 0
