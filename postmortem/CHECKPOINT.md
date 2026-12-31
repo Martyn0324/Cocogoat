@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~23:45 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~23:52 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -301,6 +301,12 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   so running them at different times does not change the comparison. Next: when M0 ends (~01:50), the two
   post-hoc A/B evaluations one after the other (~5 min each), then M9 (~2.4 h). The A/B verdict itself uses
   only its pre-registered criteria and does not wait for them.
+  CHANGED again (logistics): the A/B ended at 23:27, so the post-hoc evaluations ran at once (23:32-23:35, with the
+  bank skipped for --steps 0); M9 started 23:47:40 beside M0 (pid 26942; $S/e4/M9.json), since the memory allowed it
+  (F1 3.9 + F2 3.4 + M0 1.5 + M9 ~1.5 GB steady; M9's start peaked at 2.0 GB, away from the F arms' evaluations,
+  which come every 1000 steps, ~90 min). M0 and M9 should end ~01:50 and ~02:15 UTC. M0 interim (no reading
+  before 2000): step 900 t1 / t4 / t8 0.244 / 0.656 / 0.800 (0.73 / 0.77 / 0.83 x the shrunken copy), fade
+  0.23 / 0.03 / 0.02.
 
 ## Decoder experiments (user back ~19:20 UTC; decoder = main image-quality bottleneck, user ~19:45)
 User's side conversation ("VAE crop explanation") asked: (1) what Task 3's critics see as real and whether they
