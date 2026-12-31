@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~19:15 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~19:05 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -179,6 +179,11 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   near 0, or a gap that keeps growing while d_loss -> 0); (5) rollout grids continue the digits' motion and the
   image grids show digit-like shapes. A failure of any one gets a root-cause investigation before any claim.
   L_lat interim (step 1500): FD 2099 vs hold 2177 / def 2123; FD vs decoded 1580 vs 1662 / 1604 (tracks hold).
+  L_lat decision rule, made numeric at ~19:05 UTC (step 2500 seen: FD vs decoded 1181 vs hold 1168 / def 1128;
+  nothing from 3000 on): hold Task 5's gamma_lat and gamma_T at 1.0 if L_lat's FD vs decoded at step 4000 is
+  more than 3% above L_hold's (863, i.e. > 889), or if from step 3000 on it improves less than 1% between
+  evaluations while L_hold improves >= 1%; otherwise keep the decaying schedules. Report the latent critic's gap
+  and pair spread either way (L_def's latent gap rose to +3.88 vs L_hold's +2.01).
   RESULT so far (criterion 2 failing): the world model stays at "copy the last frame" (eval t+1 0.361 / 0.392
   vs copy 0.379 at steps 373 / 698; train wm_mse_ctx flat ~0.38). Root-cause evidence: $S/../t5r_grad.py on the
   step-373 checkpoint: the critics' gradient on G_wm is ~3x the MSE's (D_lat 2.6-4.2, D_T 3.8-4.6 vs MSE
