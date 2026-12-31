@@ -10,7 +10,10 @@ This bench trains the same world model two ways on the slow-pan proxy of wm_pan_
 critics are left out, as the question is which outputs get any training signal):
   --ctx_loss 0  Task 5 as it was: MSE on the 4 rolled-out frames only
   --ctx_loss 1  the fix: + MSE of the context outputs
-and scores both on unseen test shots under two protocols:
+  --ctx_choices 1 2 3 4  each step draws the context length c from these and rolls out T - c frames (the same
+                7 frame-passes), so the outputs that start a generated video are also trained on their own
+                predictions, as generate() uses them
+and scores them on unseen test shots under two protocols:
   eval  4 real frames, 4-step rollout (Task 5's periodic evaluation)
   gen   1 real frame, 7-step rollout (how generate() makes videos; Task 5 starts from G_img's frame)
 """
@@ -65,6 +68,8 @@ def main():
     ap.add_argument("--heads", type=int, default=4)
     ap.add_argument("--ctx", type=int, default=4)
     ap.add_argument("--roll", type=int, default=4)
+    ap.add_argument("--ctx_choices", type=int, nargs="*", default=None,
+                    help="draw the context length per step from these (clip length stays ctx + roll)")
     ap.add_argument("--ctx_noise", type=float, default=0.1, help="Task5Config.ctx_noise")
     ap.add_argument("--lr", type=float, nargs=2, default=(3e-4, 3e-5))
     ap.add_argument("--warmup", type=int, default=200)
@@ -122,10 +127,12 @@ def main():
         idx = torch.randint(0, len(z_train), (args.batch,), generator=gen)
         s0 = torch.randint(0, args.train_frames - T + 1, (args.batch,), generator=gen)
         z = torch.stack([z_train[i, s:s + T] for i, s in zip(idx.tolist(), s0.tolist())])
-        ctx_z = z[:, :args.ctx] + args.ctx_noise * torch.randn(z[:, :args.ctx].shape, generator=gen)
-        preds, ctx_preds = wm.rollout_cached(ctx_z, args.roll, return_context=True)
-        extra = {"preds": preds, "target": z[:, args.ctx:], "ctx_preds": ctx_preds,
-                 "ctx_target": z[:, 1:args.ctx]}
+        c = args.ctx  # without --ctx_choices no extra random draw, so arms A and B are reproduced exactly
+        if args.ctx_choices:
+            c = args.ctx_choices[int(torch.randint(len(args.ctx_choices), (1,), generator=gen))]
+        ctx_z = z[:, :c] + args.ctx_noise * torch.randn(z[:, :c].shape, generator=gen)
+        preds, ctx_preds = wm.rollout_cached(ctx_z, T - c, return_context=True)
+        extra = {"preds": preds, "target": z[:, c:], "ctx_preds": ctx_preds, "ctx_target": z[:, 1:c]}
         mse = (preds - extra["target"]).square().mean()
         mse_ctx = context_mse(extra)
         loss = mse + mse_ctx if args.ctx_loss else mse

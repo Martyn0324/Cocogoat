@@ -24,7 +24,7 @@ the CPU benches that produced the new measurements are in `bench/`.
 | 2.1 Long-term memory | No measurable difference | Comparison had no confidence intervals | Same memorisation as Task 2 (rotary time positions, so not the position bug) | Paired bootstrap CIs; validation-chosen checkpoints (done) | A meaningful A/B once the base model beats copy |
 | 3. Latent GAN | FID 64.8 vs reals, 27.2 vs decoded reals; stalled from 11.8k steps | Image critic diverged; decoder floor high | Established: image critic diverged once its R1/R2 weight decayed (gamma 2 -> 0.2). Likely: the VAE decoder (rFID 33) caps FID vs reals | gamma held (done, 0d0b7af); longer VAE budget | Training keeps improving after 12k steps; FID vs decoded reals below 27; FID vs reals limited by the VAE until its decoder improves |
 | 4. 1024 px GAN | FID_1024 11.4 (base 11.06, still falling) | Base still improving at the end; SR only +0.7 dB over bicubic | Established: base stage budget-limited. The SR's small PSNR gain is by design (L1 + LPIPS loss): LPIPS 0.304 -> 0.168 | More base hours (user's budget); no change to the gamma schedules | Lower FID along the observed curve (11.15 -> 11.06 over the last hour: slow gains) |
-| 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32). Also: the first frames of generated videos came from outputs training never reached | Gradient checkpointing, 0.51 GB per clip (done, tested); window fix (done); context loss (done, tested); KV-cached rollout + pre-encoded latents: ~2.4x fewer FLOPs per step, 9 GB less GPU memory (done, tested) | Trains at batch 32 (~16 GB of activations), up to ~2.4x more steps per hour. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling; row seams 1.34) |
+| 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32). Also: the first frames of generated videos came from outputs training never reached | Gradient checkpointing (done, tested): 0.43 GB per clip with the KV cache; window fix (done); context loss (done, tested); KV-cached rollout + pre-encoded latents: ~2.4x fewer FLOPs per step, 9 GB less GPU memory (done, tested) | Trains at batch 32 (~14 GB of activations), up to ~2.4x more steps per hour. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling; row seams 1.34) |
 
 ## Colab run plan (in this order; the budgets are yours)
 
@@ -109,9 +109,9 @@ Shelter's entire copy error (2%). It holds at every training-set size, smaller w
 The long rollouts reverse for the memorising models (likely explanation: with absolute positions the model keeps
 all 42 real context frames in view for the whole rollout, while the 15-frame window soon holds only its own
 predictions, and a memorising model's predictions degrade fast). So the window fix is right for t+1, but for long
-rollouts it pays only once the model generalises; the memorisation fixes below come first. A second proxy where copying is a strong
-baseline, as on Shelter (slow sub-pixel camera pans over anime images; copy error 0.023), measures the penalty
-in that regime: running (`bench/wm_pan_bench.py`).
+rollouts it pays only once the model generalises; the memorisation fixes below come first. A second proxy where
+copying is a strong baseline, as on Shelter (slow sub-pixel camera pans over anime images; copy error 0.023),
+measures the penalty in that regime: running (`bench/wm_pan_bench.py`).
 
 Fix: the model is only given clip_len - 1 frames (training feeds clip[:, :-1]; max_frames = clip_len - 1);
 rollouts slide that window, and older frames reach the model through its EMA memory. Task 5 had the same issue in
@@ -153,8 +153,8 @@ noise only: one training run per arm).
 **Evidence (Colab, VAE 2 h + GAN 3 h, 15.9k GAN steps).**
 - No collapse: fake latent statistics match the data throughout (mean 0.00, std 1.00, same batch diversity);
   per-class grids are diverse. The problem is quality.
-- FID vs decoded reals: 56.5 (3.9k) -> 37.3 (7.8k) -> 27.1 (11.8k) -> 28.4 (15.7k): it stopped improving at
-  11.8k steps.
+- FID vs decoded reals: 56.5 (3.9k) -> 37.3 (7.8k) -> 27.1 (11.8k) -> 28.4 (15.7k), final 27.2: it stopped
+  improving at 11.8k steps. FID vs reals: best 63.8 (10k), final 64.8.
 - Image critic: loss sum 1.6-1.7 until 6k steps, 1.9-2.7 for 6k-10k (gamma_img 0.87 -> 0.45), then 5.5, 10, 16,
   13, 39, 101 (gamma_img 0.36 -> 0.20, augmentation p 0.50 -> 0.60), with generator-loss spikes of 19.5 and 145:
   single optimiser steps moved its logits by ~100. The latent critic stayed healthy (gap rising smoothly to 2.5).
@@ -190,12 +190,13 @@ projection critic wins throughout (d_loss ~0.01, gap 5-7). Super-resolution (SRN
 0.167-0.170 (bicubic 0.304); training L1 flat at 0.025-0.033 from step 1k.
 
 **Root causes.** The base stage is budget-limited (established: FID still falling, healthy critics). The pixel
-gamma never drops below 3, so nothing in the logs argues for changing the gamma schedules. The super-resolution stage is not broken: its loss is L1 + LPIPS, which trades PSNR for perceptual
-similarity. The 16 -> 64 px bench (same SRNet and degradation) shows the same pattern at 1k steps: PSNR 18.25 vs
-18.06 for bicubic (+0.2 dB) while LPIPS halves (0.442 -> 0.228); Colab: +0.7 dB, LPIPS 0.304 -> 0.168. What the
-SR stage may lack is robustness to the base generator's own artifacts: it trains on mildly degraded real
-images (blur 0.2-1.2, noise up to 0.04) and runs on generated ones; patch FID 25.2 against FID_1024 11.4 says
-1024 px detail is the weak part. That is a hypothesis (open), not tested here.
+gamma never drops below 3, so nothing in the logs argues for changing the gamma schedules. The super-resolution
+stage is not broken: its loss is L1 + LPIPS, which trades PSNR for perceptual similarity. The 16 -> 64 px bench
+(same SRNet and degradation) shows the same pattern at 1k steps: PSNR 18.25 vs 18.06 for bicubic (+0.2 dB) while
+LPIPS halves (0.442 -> 0.228); Colab: +0.7 dB, LPIPS 0.304 -> 0.168. What the SR stage may lack is robustness to
+the base generator's own artifacts: it trains on mildly degraded real images (blur 0.2-1.2, noise up to 0.04) and
+runs on generated ones; patch FID 25.2 against FID_1024 11.4 says 1024 px detail is the weak part. That is a
+hypothesis (open), not tested here.
 
 **Expected result.** More base hours give lower FID along the observed curve, with slow gains (11.15 -> 11.06 in
 the last hour).
@@ -233,7 +234,16 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
    (teacher-forced, the same schedule as the rollout anchor; `wm_mse_ctx` in the logs). On a CPU proxy (MSE only,
    two seeds) this lowers the error of a video's first 3 frames by 2.1% (seed spread 0.3%) and the evaluation
    protocol's by 0.7%; without it the first generated frame is no better than copying the input frame
-   (0.0217 vs 0.0216). The critics still judge only outputs 3..6 (see the review below).
+   (0.0217 vs 0.0216). A fuller alternative, rolling out from 1-4 context frames so every output is trained on
+   the model's own predictions as in generation, was worse on the same proxy (two seeds, equal steps: +2.4% on
+   the first 3 frames, +2.7% over the generated video, +13.6% in the evaluation protocol), so it is not
+   proposed. The critics still judge only outputs 3..6 (see the weak points in the review below).
+
+**Not changed: the critics' R1/R2 schedules** (likely fine; no Task 5 run has trained yet). D_img decays gamma
+30 -> 3, the schedule on which Task 4's pixel critic stayed healthy; D_lat and D_T decay 1.0 -> 0.1, the schedule
+on which Task 3's latent critic stayed healthy. Task 3's divergence was its image critic, at gamma 0.2-0.4. No run
+has tested a temporal critic (D_T, 4-frame windows) on this schedule: in `worldgan/metrics.jsonl`, a rising
+`T/d_loss` and `T/pair_std` with `T/gap` near zero is the signature to watch (as in Tasks 1 and 3).
 
 **Efficiency** (same results, tested): the training rollout uses a key/value cache (7 frame-passes instead of
 22), and the training frames are encoded once, with their mirror images, instead of twice per step
@@ -262,6 +272,20 @@ frozen embedding only. Labels below: *measured* (a number from this container), 
 - Self-forcing rollouts: the critics judge frames made from the model's own predictions, which limits drift.
 - Text control without text-video pairs: CLIP image embeddings in training; at generation, text embeddings
   moved into the image-embedding region (minus the mean text embedding, plus the mean image embedding).
+
+**Weak points.**
+- The VAE decoder caps image quality: every frame is a decoded latent (see "Image quality" below).
+- Frames are decoded and super-resolved one at a time, so nothing ties consecutive outputs together: flicker
+  can only be measured (the frame-difference metric), not prevented.
+- The critics judge only outputs 3..6 of each training clip, but a generated video's frames 1-3 come from
+  outputs 0..2, which get only the MSE anchor (weight decaying to 0.05) and the shared weights. The tested
+  alternative (variable context, above) lost on the MSE proxy; the critics' side is untested. *Proposal* if
+  the first frames look weak in a trained run: let D_lat also judge the context outputs (3 more latents per
+  clip, cheap).
+- Learned absolute time positions cap the window at 7 frames: longer videos see older frames only through the
+  EMA memory, and the generation cache cannot slide (see the big-O table).
+- One CLIP embedding per video conditions everything (see "Control").
+- No Task 5 world model has trained yet (the OOM): every expectation here is untested at full scale.
 
 **Training cost, and where the bottleneck moved** (*measured* component FLOPs; per-step totals estimated with
 forward 1x, backward 2x, checkpoint recompute +1x; evidence.md). Per training clip and step: ~3,220 GFLOPs before,
@@ -304,8 +328,8 @@ frame-pass = O(L (N d^2 + N^2 d)); spatial attention is quadratic in N):
 | video of T frames | O(T W F): the cache cannot slide with learned absolute positions | O(T F) with rotary time positions + a window (`rope_time`, an existing option; proposal: needs retraining) |
 | inference per 1024 px frame (measured: 460.7 GFLOPs) | SR 62%, world model 28%, decode 10% | SR's last x2 stage is 54% of the SR; a 1x1 instead of 3x3 conv before its pixel shuffle would cut 24% of the SR (proposal: needs a quality check on sr_bench) |
 
-Inference is milliseconds per frame on a modern GPU, so generation is practical; the training budget is what limits
-quality.
+At ~0.46 TFLOPs per 1024 px frame, generation should take a fraction of a second per frame on a current GPU (an
+estimate, not measured), so it is practical; the training budget is what limits quality.
 
 **Control over the output** (all *proposals*). Today one CLIP embedding per video fixes content, style and the
 motion's conditioning together: expression, colours, strokes and background cannot be set separately.
@@ -338,5 +362,8 @@ motion's conditioning together: expression, colours, strokes and background cann
 
 All in `postmortem/bench/` (CPU, one thread per run): `wm_bench.py` + `wm_posthoc.py` + `wmshow.py` (Task 2
 proxy), `gan_bench.py` + `show.py` (Task 1), `lgan_bench.py` + `lshow.py` (Task 3), `vae_bench.py` +
-`vae_export.py` + `seam_check.py` (VAEs), `sr_bench.py` (Task 4). Data: Moving MNIST, and the public CC0 anime
-faces (huggan/anime-faces, exact duplicates removed); none of the user's data.
+`vae_export.py` + `seam_check.py` (VAEs), `sr_bench.py` (Task 4). Data: Moving MNIST, and the public Hugging Face
+dataset huggan/anime-faces (21,551 faces at 64 px, scraped from getchu.com according to its card; exact duplicates
+removed). Its card gives the license as cc0-1.0 in the header but "unknown" in its metadata, so treat the license
+as unconfirmed: the benches only measure on it, and none of it is in the repository. None of the user's data was
+used.

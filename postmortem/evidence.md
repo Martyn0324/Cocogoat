@@ -163,6 +163,14 @@ gamma rests on the Colab divergence (Task 3 image critic) plus these critic-heal
   worth -2.1% on the first 3 frames on both seeds (seed-to-seed spread 0.3%), at no extra compute (the context
   pass computes those outputs anyway).
 
+## Task 5 context bench, variable-context arm (bench/wm_t5ctx_bench.py --ctx_choices 1 2 3 4, 2026-12-31)
+- Each step draws c from {1,2,3,4} and rolls out 8 - c frames (always 7 frame-passes); context MSE on. Same
+  data, model and steps as arms A/B (1500 steps, seeds 0/1). Without --ctx_choices the new code reproduces the
+  old bench exactly (checked on a 20-step run).
+- step 1500, seed 0/1: first3 0.0665/0.0676 (B 0.0654/0.0656), gen mean 0.1489/0.1549 (B 0.1472/0.1484),
+  eval 0.0684/0.0694 (B 0.0607/0.0605), gen t1 0.0215/0.0219 (B 0.0211/0.0210). C vs B: +2.4% first3, +2.7% gen,
+  +13.6% eval; worse at every generated step (gen per step C 0.0217..0.2750 vs B 0.0211..0.2663). Not adopted.
+
 ## Task 5: training step cost after the KV cache, and the pre-encoded latent bank
 - Every make_batch call encoded the sampled real clips (B x 8 frames at 256 px) with the frozen VAE encoder, twice
   per step (critic step and generator step): 2 x 8 x 31.4 = 502 GFLOPs per clip and step. LatentClipBank encodes
