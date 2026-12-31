@@ -385,6 +385,7 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
 | V_crop32 (2000) | 5.2k | 21.99 | 0.136 | 263.7 |
 | V_crop32 (3000) | 7.8k | 23.25 | 0.110 | 179.1 |
 | V_crop32 (4000) | 10.5k | 25.01 | 0.072 | 92.0 |
+| V_crop32 (5000) | 14.0k | 26.00 | 0.053 | 43.1 |
 
 - At equal compute and schedule fraction (crop 4000 vs V0 1000): +4.6 dB, LPIPS 0.072 vs 0.187, FD 92 vs 463. Crop
   step 4000 also beats V0 at step 2000 (2.2x its compute) and V_resize at step 2000 (23.04 dB, 0.104, FD 133.9).
@@ -394,7 +395,9 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   reconstruction with the test images themselves.
 - Seams at step 4000 (sub-pixel decoder, as V0): cell 4 seam_v/h 1.070/1.075, cell 2 0.996/1.063 (real
   1.001/0.998); V0 at 2000: 1.141/1.308. Milder, still above 1.
-- Open: the critic phase (from step 4200) on crops. Crop step 7000 vs V0 step 2000 decides. f8 (Task 3's latent
+- Critic phase (from step 4200): crop step 5000 (0.61x the compute of V0's step 2000) gives 26.00 dB, LPIPS
+  0.053, FD 43.1 against V0's 22.03, 0.126, 209: the lead holds with the critic on. Decision:
+  Task 5's VAE trains on 128 px crops (`_vae_stage().vae_crop = 128`). Crop step 7000 (0.94x) to be added. f8 (Task 3's latent
   shape): t3/V8_crop, V8_res's args + `--crop 32`, against V8_res at steps 1000/2000 (queued).
 
 ## Task 3 GAN step cost (bench/task3_cost.py; real Task 3 configs, per sample, 2026-12-31)

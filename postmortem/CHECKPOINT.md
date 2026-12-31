@@ -74,10 +74,15 @@ a2767d8: Tasks 1 and 3 final evaluations use track_best=False (a 50k final FID b
 periodic ones by sample-count bias alone and replaced best_G_ema.pt; reproduced in the smoke tests with
 eval_n 32 / final_eval_n 128, mutation-checked); Task 3 finalize_best (G_ema_best.pt, samples/best*.png,
 summary["best"]); notebook 03 shows best*.png; bench: vae_bench --reseed, seam_check cells f..2. Suite: 83 passed.
-06fd28a draft removed; d00c581 READMEs. NEXT COMMIT (this checkpoint's): Task 1 candidate fix 2 as an option,
+06fd28a draft removed; d00c581 READMEs. f52386a Task 1 candidate fix 2 as an option,
 off: Task1Config.mbstd_same_class -> GPUImageBank.sample(tile_classes=D.mbstd_group) (tests: test_data.py
 test_image_bank_can_tile_class_lists..., e2e test_task1_smoke_run_with_its_opt_in_options...; 5 mutations caught);
 report, notebook 01 comment and write-up name the override for a collapse rerun. Suite: 84 passed.
+65e7153 interim crop evidence; c412ee0 bench/task3_cost.py (Task 3 step: image critic 52%, decoder 23%).
+NEXT COMMIT (this checkpoint's): Task 5 VAE trains on 128 px crops (`_vae_stage().vae_crop = 128`; smoke run
+32 of 64 px; e2e test records every VAE batch's crop; mutation caught); report (results row 5, run plan step 3,
+root cause 3, expected result, "Image quality" item 2, Task 3 lever (e)), evidence, notebook 05 + write-up.
+Suite: 84 passed. Still to add: crop step 7000 (0.94x V0-2000 compute) to evidence.md.
 Full suite after 2e1bc7f: 74 passed (203 s, OMP_NUM_THREADS=1); after 9357f6c: 79 passed. Run tests with
 OMP_NUM_THREADS=1 while benches run: with default threads one smoke test took 155 s instead of 12 s.
 
@@ -101,9 +106,9 @@ running in the priority order of $S/cpu_prio.txt; one-off python processes take 
   once V_resize has stopped (memory), snapshots steps 4000/8000 into t3/V_crop32_s4000/_s8000 with seam_check
   (log $S/vcrop_orch.log), stops it at 8000. FLOP-matched (evidence.md "VAE crop training"): crop step 4000 =
   V0 step 1000 (0.98x), crop step 7000 = V0 step 2000 (0.94x). INTERIM: crop 4000 = 25.01 dB / LPIPS 0.072 /
-  FD 92 vs V0 1000 = 20.43 / 0.187 / 463 (and beats V0 2000). Decide at crop 7000 (~13:40 UTC; critic on from
-  4200): if it still beats V0 2000 (22.03 / 0.126 / 209), set `c.vae_crop = 128` in task5 `_vae_stage()` (test:
-  the smoke stage trains on crops), report "Image quality" item 2 + run plan step 3 + Results row 5, evidence.
+  FD 92 vs V0 1000 = 20.43 / 0.187 / 463. Step 5000 (critic on, 0.61x V0-2000's compute): 26.00 / 0.053 / 43
+  vs V0 2000 22.03 / 0.126 / 209 -> DECIDED: Task 5 trains its VAE on 128 px crops (this commit). Add crop 7000
+  and 8000 to evidence.md when they land (the watcher stops the run at 8000).
 Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 1000, t5ctx (4 runs).
 
 - t3/V8_sub and t3/V8_res (vae_bench, f8 = Task 3's latent shape 8x8x16: --channels 32,64,128,128 --blocks

@@ -29,7 +29,7 @@ The raw numbers behind it are in `evidence.md`, and the CPU benches that produce
 | 2.1 Long-term memory | No measurable difference | Comparison had no confidence intervals | Same memorisation as Task 2 (rotary time positions, so not the position bug) | Paired bootstrap CIs; validation-chosen checkpoints (done) | A meaningful A/B once the base model beats copy |
 | 3. Latent GAN | FID 64.8 vs reals, 27.2 vs decoded reals; stalled from 11.8k steps | Image critic diverged; decoder floor high | Established: image critic diverged once its R1/R2 weight decayed (gamma 2 -> 0.2). Likely: the VAE decoder (rFID 33) caps FID vs reals | gamma held (done, 0d0b7af); longer VAE budget; resize decoder in the VAE (done, tested); best checkpoint exported (done, tested) | Training keeps improving after 12k steps; FID vs decoded reals below 27; FID vs reals limited by the VAE until its decoder improves |
 | 4. 1024 px GAN | FID_1024 11.4 (base 11.06, still falling) | Base still improving at the end; SR only +0.7 dB over bicubic | Established: base stage budget-limited. The SR's small PSNR gain is by design (L1 + LPIPS loss): LPIPS 0.304 -> 0.168 | More base hours (user's budget); no change to the gamma schedules. A Frechet distance in CLIP space as a check on Inception FID, which can fall without better faces (done, tested) | Lower FID along the observed curve (11.15 -> 11.06 over the last hour: slow gains); if the gain is real, `fd_clip_1024` falls too |
-| 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32). Also: the first frames of generated videos came from outputs training never reached | Gradient checkpointing (done, tested): 0.43 GB per clip with the KV cache; window fix (done); context loss (done, tested); KV-cached rollout + pre-encoded latents: ~2.4x fewer FLOPs per step, 9 GB less GPU memory (done, tested); resize decoder in the VAE (done, tested) | Trains at batch 32 (~14 GB of activations), up to ~2.4x more steps per hour. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling); the resize decoder removes the row seams (1.34 on Colab; none on the bench) |
+| 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32). Also: the first frames of generated videos came from outputs training never reached | Gradient checkpointing (done, tested): 0.43 GB per clip with the KV cache; window fix (done); context loss (done, tested); KV-cached rollout + pre-encoded latents: ~2.4x fewer FLOPs per step, 9 GB less GPU memory (done, tested); resize decoder in the VAE (done, tested); VAE trained on 128 px crops (done, tested) | Trains at batch 32 (~14 GB of activations), up to ~2.4x more steps per hour. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling); crops give it ~3.5x more steps per FLOP (bench, at equal or less compute: +4 to +5 dB, LPIPS and FD a fraction of whole-frame training's); the resize decoder removes the row seams (1.34 on Colab; none on the bench) |
 
 ## Colab run plan (in this order; the budgets are yours)
 
@@ -46,7 +46,9 @@ The raw numbers behind it are in `evidence.md`, and the CPU benches that produce
    extended (raising VAE_HOURS on the old folder would reuse the 1.5 h VAE), and the world GAN must train on the
    new VAE's latents. Set VAE_HOURS well above 1.5 (it reached 7.5k steps; Task 3's VAE needed 39.5k to stop
    improving fast), then GAN_HOURS and SR_HOURS as before. The VAE now up-samples by resize-convolution (no seams on
-   the bench; +17% FLOPs per step). The new folder repeats the data stage
+   the bench; +17% FLOPs per step) and trains on 128 px crops of the frames (3.5x fewer FLOPs per step; on the
+   bench, at equal compute, far sharper than whole frames; `{"vae_stage": {"vae_crop": 0}}` turns it off). Its
+   speed-up on the GPU is not measured: compare the VAE log's it/s with the old run's 1.27-1.83. The new folder repeats the data stage
    (~15-25 min of download and decoding). The SR validation now also scores decoder outputs (`lpips_sr_mapped`
    against `lpips_bicubic_mapped`). If the SR's gain over bicubic there is much smaller than on the degraded
    inputs (`lpips_sr` against `lpips_bicubic`), cell 8 runs the optional A/B of training the SR on them.
@@ -250,6 +252,9 @@ noise only: one training run per arm).
    (d) the resize up-sampler, now Task 3's setting (*done*, tested). On the 64 px bench it was sharper at equal
    steps: LPIPS 0.104 vs 0.126, FD 134 vs 209 at step 2000 (Task 5 root cause 4). The bench VAE is f4 and Task 3's
    is f8: the transfer is untested.
+   (e) Crop training: on the f4 bench, 32 px crops with 4x the steps were far sharper at equal compute (25.0 vs
+   20.4 dB; Task 5 review, "Image quality" item 2), and Task 5 now uses it. Task 3's VAE would see 4x4 latents on
+   32 px crops: an f8 bench arm is running, so Task 3 keeps whole images for now.
 
 **Cost** (*measured* FLOPs, `bench/task3_cost.py`): ~90 GFLOPs per sample and step, of which the image critic
 is 52%, the decoder 23% (its two decodes of real latents 9%), the generator 12% and the latent critic 12%. No cheap
@@ -329,7 +334,9 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
    fixed (window = ctx + roll - 1, the positions training supervises).
 3. *Undertrained VAE* (established): at 256 px it ran 1.3-1.8 it/s and got 7,500 steps in 1.5 h, against 39.5k
    steps for Task 3's VAE (same architecture, 64 px); training LPIPS was still falling ~0.01 per 500 steps at the
-   end with the learning rate at its floor.
+   end with the learning rate at its floor. Fixed in part: the VAE now trains on 128 px crops, 3.5x fewer FLOPs
+   per step (*measured*; on the bench much sharper at equal compute: Task 5 review, "Image quality" item 2);
+   the budget is yours.
 4. *Seams* (established on the bench: the up-sampler). The decoder up-samples with sub-pixel convolutions
    (pixel shuffle), whose weights differ for each output position within a cell. Bench VAEs show strong seams
    early in training, in either direction (rows 1.33x at step 1000, matching Task 5's 1.34x). They did not fade
@@ -410,8 +417,8 @@ an end-to-end smoke test (fake clips, 33 s on CPU).
 **Expected result.** The world-GAN stage trains at batch 32 (~14 GB of activations; the frame bank drops from
 13.4 GB to 4.5 GB) with up to ~2.4x more steps per hour than without the cache and the latent bank (a FLOP count:
 the wall-clock gain on the GPU will be smaller wherever kernels are memory-bound). The VAE needs several times its
-1.5 h at 256 px. With the resize up-sampler the seams should be gone from the start, and the VAE should be sharper
-at equal steps (bench: FD 134 vs 209 at step 2000).
+1.5 h at 256 px; crop training gives it ~3.5x more steps for the same FLOPs. With the resize up-sampler the seams
+should be gone from the start, and the VAE should be sharper at equal steps (bench: FD 134 vs 209 at step 2000).
 
 ## Task 5 review: bottlenecks, image quality and control
 
@@ -467,18 +474,26 @@ look better than the VAE's reconstructions: rFID 51 at 256 px, blur, and seams a
 7.5k steps (1.5 h); Task 3's needed 39.5k to lose its seams.
 1. Longer VAE budget (run plan step 3). Seams: the resize up-sampler, now the Task 3 and Task 5 setting (bench:
    no seams, and sharper at equal steps and at equal compute; Task 5 root cause 4).
-2. Train the VAE on 128 px random crops of the 256 px frames: ~4x cheaper steps, so ~4x more steps per hour.
+2. Train the VAE on 128 px random crops of the 256 px frames (*done*, now Task 5's setting, tested): 3.5x fewer
+   FLOPs per step, so ~3.5x more steps for the same compute.
    *Measured* (`bench/vae_cost.py`, per 256 px image and step, critic on, with the adaptive-weight fix below):
    425 GFLOPs with the old sub-pixel decoder, of which the VAE's own forward and backward is 55%, LPIPS-VGG 28%,
    the EQ term 8% and the critic 9%; on CPU the VAE takes 67% of the time (its depthwise convolutions and norms
-   do little arithmetic per byte). With the resize decoder (item 1): 497 GFLOPs, the VAE 60%. Every part scales
-   with the pixel count. (A first version said 895 GFLOPs and 71%: torch's FLOP formula for convolution backward leaves out
-   `groups`, so it counted each depthwise weight gradient C times over; the bench now counts it correctly.) The encoder and decoder are ConvNeXt blocks with
-   per-pixel LayerNorm, so nothing but the one attention block at the lowest resolution depends on the image
-   size (it would see 16x16 instead of 32x32 tokens: the mismatch to check). *Built and tested*:
-   `Task2Config.vae_crop` (default 0 = whole frames; the critic is built at the crop size; evaluation, samples
-   and latent statistics use whole frames). The A/B at equal compute is running (32 px crops of the 64 px bench
-   images with 4x the steps, against V0).
+   do little arithmetic per byte). With the resize decoder (item 1): 497 GFLOPs, the VAE 60%. (A first version
+   said 895 GFLOPs and 71%: torch's FLOP formula for convolution backward leaves out `groups`, so it counted each
+   depthwise weight gradient C times over; the bench now counts it correctly.) On 128 px crops: 142.9 GFLOPs with
+   the critic on and 113.2 before it (458.6 for whole frames), so 3.5x and 4.1x fewer. The critic is built at the
+   crop size, which drops only its top stage, so it keeps most of its cost. The encoder and decoder are ConvNeXt
+   blocks with per-pixel LayerNorm; only the one attention block at the lowest resolution sees a different image
+   size (16x16 instead of 32x32 tokens). `Task2Config.vae_crop` (0 = whole frames) builds the critic at the crop
+   size; evaluation, samples and latent statistics use whole frames.
+   *Bench* (64 px VAE, 32 px crops with 4x the steps so the schedules match by fraction, against V0; FLOPs
+   counted per part; evidence.md): at equal compute (crop step 4000 vs V0 step 1000, both before the critic
+   starts) 25.01 dB vs 20.43, LPIPS 0.072 vs 0.187, FD 92 vs 463. With the critic on, crop step 5000 (0.61x the
+   compute of V0's step 2000) gives 26.00 dB, LPIPS 0.053, FD 43 against V0's 22.03, 0.126 and 209. The arms are
+   close at equal step counts, so the gain is the optimiser steps. One seed. The bench's 16x16 latent becomes
+   8x8 on crops, the same halving as Task 5's 32x32 to 16x16. On the GPU the speed-up can be smaller than the
+   FLOP ratio, because small images use it less efficiently (not measured).
    Also *measured*: on Colab the critic's start lowered the rate from 1.83 to 1.27 it/s (+44% time per step).
    - Part of the cause, found and fixed (*tested*). The critic phase added 83 GFLOPs per image (386 -> 469,
      +22%), not the ~10% an earlier version of this report said: that count left out the adaptive weight. Its

@@ -111,6 +111,10 @@ def _vae_stage() -> Task2Config:
     # checkpoints saved without the field.
     c.vae = VAEConfig(channels=(64, 128, 256, 256), blocks=(1, 2, 2, 2), up="resize")
     c.vae_hours = 1.5
+    # Half-side random crops (evaluation, samples and latent statistics still use whole frames): a step costs 3.5x
+    # fewer FLOPs (vae_cost.py --res 128 vs 256), so the budget buys ~3.5x more steps. On the 64 px bench, 32 px
+    # crops at equal FLOPs beat whole images by a wide margin (postmortem/evidence.md, "VAE crop training").
+    c.vae_crop = 128
     c.vae_batch = 32
     c.vae_D = DiscriminatorConfig(channels={256: 32, 128: 64, 64: 128, 32: 256, 16: 256, 8: 256, 4: 256}, blocks=1,
                                   expansion=2.0, attn_res=(16,))
@@ -208,6 +212,7 @@ def smoke_config(cfg: Task5Config) -> Task5Config:
     cfg.vae_stage = task2_world.smoke_config(Task2Config())
     cfg.vae_stage.max_steps = 4
     cfg.vae_stage.vae.up = _vae_stage().vae.up  # the full run's up-sampler
+    cfg.vae_stage.vae_crop = _vae_stage().vae_crop * cfg.low_res // Task5Config().low_res  # and its crop ratio
     cfg.G_img = LatentGeneratorConfig(latent_channels=16, latent_size=8, z_global_dim=8, w_dim=16, cond_dim=8,
                                       cond_vector_dim=768, width=16, depth=1, heads=2, expansion=2.0)
     cfg.wm = WorldModelConfig(latent_channels=16, latent_size=8, patch=1, dim=16, depth=1, heads=2, max_frames=8,

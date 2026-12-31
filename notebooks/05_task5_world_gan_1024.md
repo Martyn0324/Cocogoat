@@ -55,7 +55,9 @@ fewer FLOPs per step, and 4.5 GB of latents on the GPU instead of 13.4 GB of fra
 predictions in a generated video are now trained too (`wm_mse_ctx` in the logs). Use a new `RUN_DIR` and give the
 VAE stage a much longer budget than 1.5 h: it reached 7.5k steps, and its blur and seams cap the quality of every
 frame (on the old folder, a higher VAE_HOURS would reuse the finished 1.5 h VAE). The new VAE up-samples by
-resize-convolution: on a 64 px bench it had no latent-cell seams and was sharper at equal compute.
+resize-convolution: on a 64 px bench it had no latent-cell seams and was sharper at equal compute. It also trains
+on 128 px crops of the frames, 3.5x fewer FLOPs per step; on the bench, crops with the same compute were far
+sharper than whole images (evaluation always uses whole frames).
 
 The SR stage trains on degraded real frames but, at generation, upscales decoder outputs. Its validation now
 also scores the VAE's round trips of held-out frames (`lpips_sr_mapped` vs `lpips_bicubic_mapped` in

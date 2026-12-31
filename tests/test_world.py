@@ -834,10 +834,13 @@ def test_task5_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
     Also: every VAE pass without gradients in the world-GAN stage (latent bank, evaluation, sample grids) goes
     through the pixel-count split of encode_normalized / decode_normalized (test_bulk_vae_passes_are_sized_by_pixels),
     here shrunk to 2 frames per pass. Its evaluation encodes 256 held-out clips x 12 frames: one pass of 3072
-    frames at 256 px would need ~340 GiB; split into passes of 32 frames it peaks at ~3.6 GiB."""
+    frames at 256 px would need ~340 GiB; split into passes of 32 frames it peaks at ~3.6 GiB.
+
+    The VAE stage trains on half-side crops, as the full run does (128 of 256 px; here 32 of 64)."""
     import json
 
     import cocogoat.models.vae as vae_mod
+    import cocogoat.tasks.task2_world as t2
     import cocogoat.tasks.task5_world_gan as t5
     from cocogoat.data.inter4k import make_fake_clips
     from cocogoat.models.vae import VAE
@@ -862,11 +865,19 @@ def test_task5_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
             seen["on"] = False
 
     monkeypatch.setattr(t5, "train_worldgan", watched)
+    crops, random_crops = [], t2.random_crops
+
+    def recording_crops(x, size):
+        crops.append((x.shape[-1], size))
+        return random_crops(x, size)
+
+    monkeypatch.setattr(t2, "random_crops", recording_crops)
     make_fake_clips(tmp_path / "clips", n=4, frames=60, size=(160, 96))
     run = tmp_path / "run"
     args = ["--smoke", "--local_clips", str(tmp_path / "clips"), "--run_dir", str(run), "--device", "cpu"]
     t5.main(args)
     assert seen["calls"] > 0 and seen["max"] <= 2, seen
+    assert crops and set(crops) == {(64, 32)}, crops  # every VAE training batch: 32 px crops of 64 px frames
 
     def sr_vals(sub):  # the SR validation also scores inputs from the VAE round trip (a diagnostic)
         rows = [json.loads(line) for line in (run / sub / "metrics.jsonl").read_text().splitlines()]
