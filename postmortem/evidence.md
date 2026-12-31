@@ -446,12 +446,13 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
 - Reading: caching decoded reals (they come from stored posteriors) would save at most ~9%, and the posterior
   samples would become means: not worth it. The image critic is the largest part of the step.
 
-## f8 VAE: up-sampler and crop A/B (bench/vae_bench.py; Task 3/5's latent shape; 2026-12-31; interim)
+## f8 VAE: up-sampler and crop A/B (bench/vae_bench.py; Task 3/5's latent shape; 2026-12-31)
 - Why: the resize up-sampler and crop training were measured on an f4 bench VAE (V0, V_resize, V_crop32). Tasks 3
   and 5 use f8 (64 px -> 8x8 latents; 256 px -> 32x32). These arms repeat both tests at f8.
 - t3/V8_sub, t3/V8_res: V0's args except `--channels 32,64,128,128 --blocks 1,1,1,1` (f8, 16 latent channels) and
-  `--steps 3000 --eval_every 1000`, with `--up subpixel` or `--up resize`; same seed. The critic starts at step 1050.
-  t3/V8_crop: V8_res's args + `--crop 32 --steps 12000` (4x4 latent crops; the critic starts at step 4200).
+  `--steps 3000 --eval_every 1000`, with `--up subpixel` or `--up resize`; same seed; both stopped at step 2000.
+  The critic starts at step 1050. t3/V8_crop: V8_res's args + `--crop 32 --steps 12000` (4x4 latent crops; the
+  critic starts at step 4200).
 - Compute per image and step (`flops/bench_step_flops.py <channels> <up>`, scratchpad): sub-pixel 10.19 / 11.97
   GFLOP (critic off / on), resize 11.32 / 13.11 (+11% / +9.5%), resize on 32 px crops 2.83 / 4.03.
   Cumulative: V8_crop step 4000 = V8_res step 1000 (1.00x); V8_crop step 7000 = V8_res step 2000 (0.95x).
@@ -459,15 +460,28 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
 | arm (step) | compute, GFLOP per image | PSNR | LPIPS | FD (floor 123.1) | seams v/h: cell 8; 4; 2 |
 |---|---|---|---|---|---|
 | V8_sub (1000) | 10.2k | 16.91 | 0.314 | 1797.5 | 1.75/1.80; 1.81/1.33; 1.11/1.12 |
+| V8_sub (2000) | 22.1k | 17.43 | 0.284 | 1485.8 | 1.57/1.74; 1.62/1.28; 1.11/1.19 |
 | V8_res (1000) | 11.3k | 18.44 | 0.270 | 571.5 | 1.04/0.88; 0.96/0.84; 0.77/0.74 |
+| V8_res (2000) | 24.3k | 19.11 | 0.229 | 395.8 | 0.96/0.86; 0.90/0.83; 0.79/0.79 |
 | V8_crop (1000) | 2.8k | 17.43 | 0.314 | 699.6 | |
 | V8_crop (2000) | 5.7k | 18.40 | 0.265 | 489.3 | |
 | V8_crop (3000) | 8.5k | 18.99 | 0.236 | 378.0 | |
+| V8_crop (4000) | 11.3k | 19.28 | 0.220 | 334.6 | 1.11/1.14; 1.05/1.09; 1.10/1.12 |
+| V8_crop (5000) | 15.1k | 19.40 | 0.208 | 284.6 | |
 
 - Real test images: cell 8 1.03/1.00, cell 4 1.00/1.00, cell 2 1.00/1.00.
-- Step 1000 (before the critic): resize leads by 1.5 dB, LPIPS 0.270 vs 0.314, FD 572 vs 1797, for 11% more
-  compute. The sub-pixel decoder has seams at the 8 px latent cell (+75-80%) and at 4 px; resize has none at 8 px.
-  Resize's jumps across 2 px cell edges are ~25% smaller than elsewhere (0.77/0.74; f4 arm at step 1000:
-  0.98/0.89): a 2 px periodic pattern, to check at step 2000.
-- Crops: V8_crop at step 3000 (0.75x the compute of V8_res at step 1000) already leads it (18.99 vs 18.44 dB,
-  LPIPS 0.236 vs 0.270, FD 378 vs 572). Steps 4000 and 7000 decide.
+- Up-sampler: the f4 result holds at f8, by a wider margin. At step 2000 resize leads by 1.7 dB, LPIPS 0.229 vs
+  0.284, FD 396 vs 1486 (excess over the floor 273 vs 1363), for 10% more compute; step 1000 agrees (f4 at step
+  2000: +1.0 dB, LPIPS 0.104 vs 0.126). The sub-pixel decoder's seams at the 8 px latent cell stay large (1.57/1.74
+  at step 2000; f4 at its 4 px cell: 1.14/1.31). Six test reconstructions per checkpoint (4x zoom; not committed,
+  they are dataset images) show the same: vertical stripes every 8 px and doubled eye features from the sub-pixel
+  decoder at both steps, blurred but stripe-free output from the resize decoder.
+- Open: the resize decoder's cell edges are smoother than elsewhere, most at 2 px (0.79/0.79 at step 2000, 0.77/0.74
+  at 1000; f4: 0.99/0.92). That is about the size of the sub-pixel decoder's 2 px seams (1.11/1.19), in the other
+  direction, and not apparent in the six reconstructions. Cause not tested.
+- Crops (interim): V8_crop at step 4000 (the compute of V8_res at step 1000) leads it: 19.28 vs 18.44 dB, LPIPS
+  0.220 vs 0.270, FD 335 vs 572. At step 5000 (critic on; 0.62x the compute of V8_res at step 2000) it leads V8_res
+  at step 2000: 19.40 vs 19.11 dB, 0.208 vs 0.229, FD 285 vs 396. The margin is far smaller than at f4 (+0.8 vs
+  +4.6 dB at the first equal-compute point). One untested reading: on 4x4 latent crops 12 of 16 latent cells touch
+  the zero-padded border (f4's crops: 28 of 64), so training sees mostly border context. Task 5's crops have 16x16
+  latents. Crop seams at step 4000: 1.11/1.14 at 8 px (V8_res at step 1000: 1.04/0.88). Step 7000 (0.95x) decides.

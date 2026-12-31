@@ -40,16 +40,17 @@ The raw numbers behind it are in `evidence.md`, and the CPU benches that produce
 2. **Task 3.** New `RUN_DIR` (default now `runs/task3_v2`; the VAE changes the latent space, so the GAN must be
    retrained with it). Give the VAE stage the longest budget you can afford (it was still improving after 2 h),
    then the GAN with the held gamma (default now). Keep the VAE's adversarial weight at 0.1. The VAE now
-   up-samples by resize-convolution: no seams on the bench and sharper at equal compute, at +13% FLOPs per step.
+   up-samples by resize-convolution: no seams on the f4 and f8 benches and sharper at equal compute, at +13% FLOPs
+   per step.
    The best periodic checkpoint is now exported with a 50k evaluation (`gan/G_ema_best.pt`, `samples/best.png`).
 3. **Task 5.** New `RUN_DIR` (the notebook's default is now `runs/task5_v2`): a finished VAE stage is never
    extended (raising VAE_HOURS on the old folder would reuse the 1.5 h VAE), and the world GAN must train on the
    new VAE's latents. Set VAE_HOURS well above 1.5 (it reached 7.5k steps; Task 3's VAE needed 39.5k to stop
-   improving fast), then GAN_HOURS and SR_HOURS as before. The VAE now up-samples by resize-convolution (no seams on
-   the bench; +17% FLOPs per step) and trains on 128 px crops of the frames (3.5x fewer FLOPs per step; on the
-   bench, at equal compute, far sharper than whole frames; `{"vae_stage": {"vae_crop": 0}}` turns it off). Its
-   speed-up on the GPU is not measured: compare the VAE log's it/s with the old run's 1.27-1.83. The new folder
-   repeats the data stage (~15-25 min of download and decoding). The SR validation now also scores decoder
+   improving fast), then GAN_HOURS and SR_HOURS as before. The VAE now up-samples by resize-convolution (no seams
+   on the f4 and f8 benches; +17% FLOPs per step) and trains on 128 px crops of the frames (3.5x fewer FLOPs per
+   step; on the bench, at equal compute, far sharper than whole frames; `{"vae_stage": {"vae_crop": 0}}` turns it
+   off). Its speed-up on the GPU is not measured: compare the VAE log's it/s with the old run's 1.27-1.83. The new
+   folder repeats the data stage (~15-25 min of download and decoding). The SR validation now also scores decoder
    outputs (`lpips_sr_mapped` against `lpips_bicubic_mapped`). If the SR's gain over bicubic there is much smaller
    than on the degraded inputs (`lpips_sr` against `lpips_bicubic`), cell 8 runs the optional A/B of training the
    SR on them.
@@ -256,8 +257,9 @@ noise only: one training run per arm).
    (`VAEConfig.decoder_channels`; Zhu et al., arXiv 2306.04632); (c) the adversarial weight: 0.5 was not better
    than 0.1 on the bench (step 2,000: LPIPS 0.214 vs 0.199, PSNR 19.0 vs 19.7, FD 534 vs 564), so it stays at 0.1;
    (d) the resize up-sampler, now Task 3's setting (*done*, tested). On the 64 px bench it was sharper at equal
-   steps: LPIPS 0.104 vs 0.126, FD 134 vs 209 at step 2000 (Task 5 root cause 4). The bench VAE is f4 and Task 3's
-   is f8: the transfer is untested.
+   steps: LPIPS 0.104 vs 0.126, FD 134 vs 209 at step 2000 (Task 5 root cause 4). An f8 bench VAE (Task 3's latent
+   shape) agrees by a wider margin: at step 2000, 19.1 vs 17.4 dB, LPIPS 0.229 vs 0.284, FD 396 vs 1486, and the
+   sub-pixel decoder's seams at the 8 px latent cell are 1.57/1.74 (resize: 0.96/0.86).
    (e) Crop training: on the f4 bench, 32 px crops with 4x the steps were far sharper at equal compute (25.0 vs
    20.4 dB; Task 5 review, "Image quality" item 2), and Task 5 now uses it. Task 3's VAE would see 4x4 latents on
    32 px crops: an f8 bench arm is running, so Task 3 keeps whole images for now.
@@ -359,15 +361,19 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
    - Tasks 3 and 5 now train their VAEs with it; tested, smoke runs included. `VAEConfig`'s default stays
      "subpixel", so checkpoints saved before the option load as they were trained.
    - Cost: +17% FLOPs per Task 5 VAE step, +13% for Task 3's (critic on); GPU time not measured.
-   - Not tested: the bench VAE is f4, while Tasks 3 and 5 use f8 VAEs. The mechanism acts at every x2 stage, so
-     I expect it to carry over. A sub-pixel convolution has its own weights for each output position, unequal
-     from random initialisation on (Aitken et al., arXiv 1707.02937). Resize-convolution has none (Odena et al.,
+   - Tested at f8 too, the downsampling factor of the Task 3 and Task 5 VAEs (a 64 px bench VAE with 8x8
+     latents; evidence.md): at step 2000 the resize decoder leads by 1.7 dB, LPIPS 0.229 vs 0.284, FD 396 vs 1486
+     (floor 123), for ~10% more compute, and the sub-pixel decoder's seams sit at the 8 px latent cell (1.57/1.74),
+     larger than at f4. Why: a sub-pixel convolution has its own weights for each output position, unequal from
+     random initialisation on (Aitken et al., arXiv 1707.02937). Resize-convolution has none (Odena et al.,
      Distill 2016). The old decoder's weight-free shortcut also fills each cell's top and bottom rows from
      different channels, which fits seams that are mostly row seams.
    - Open: across cell rows the resize decoder's output is ~10% smoother than inside cells. That is a much
      weaker pattern than the old +31%, in the less visible direction. A candidate, not tested: the encoder's
      shortcut, which averages each 2x2 cell's top and bottom rows into separate channels when it doubles the
-     channels.
+     channels. At f8 the smoothing is in both directions and largest at 2 px (0.79/0.79 at step 2000, as at step
+     1000): about the size of the sub-pixel decoder's 2 px seams there (1.11/1.19), in the other direction, and
+     not apparent in test reconstructions at 4x zoom.
    - An untested alternative at the old cost: ICNR initialisation of the sub-pixel weights (Aitken et al.). It
      would not change the shortcut, which has no weights.
 
@@ -481,8 +487,8 @@ own backward pass, which any trainer pays. Remaining levers, in order of size:
 **Image quality: the cap is the VAE decoder.** Every generated frame is a decoded latent, so nothing downstream can
 look better than the VAE's reconstructions: rFID 51 at 256 px, blur, and seams at latent-cell rows. The VAE got
 7.5k steps (1.5 h); Task 3's needed 39.5k to lose its seams.
-1. Longer VAE budget (run plan step 3). Seams: the resize up-sampler, now the Task 3 and Task 5 setting (bench:
-   no seams, and sharper at equal steps and at equal compute; Task 5 root cause 4).
+1. Longer VAE budget (run plan step 3). Seams: the resize up-sampler, now the Task 3 and Task 5 setting (f4 and f8
+   benches: no seams, and sharper at equal steps and at equal compute; Task 5 root cause 4).
 2. Train the VAE on 128 px random crops of the 256 px frames (*done*, now Task 5's setting, tested): 3.5x fewer
    FLOPs per step, so ~3.5x more steps for the same compute.
    *Measured* (`bench/vae_cost.py`, per 256 px image and step, critic on, with the adaptive-weight fix below):
