@@ -91,6 +91,11 @@ class Task1Config:
     ema_kimg: tuple = (10.0, 300.0)
     aug_p: tuple = (0.2, 0.6)
     aug_policy: str = "color,translation,cutout"
+    # Transitional conditioning (Shahbazi et al. 2022, "Collapse by Conditioning", arXiv 2201.06578): between these
+    # fractions of the budget the generator's class input and the weight of the critic's class loss ramp from 0
+    # (unconditional) to 1; the critic scores images unconditionally and per class with separate losses,
+    # L_uc + lambda L_c. () = conditional from the start, as in the Colab runs.
+    cond_transition: tuple = ()
     reg_every: int = 8
     reg_fp32: bool = False              # R1/R2 passes in bf16 (fp32 is ~2x slower)
     xflip: bool = True
@@ -110,6 +115,14 @@ class Task1Config:
     device: str | None = None
     force: bool = False
     eval_best: bool = False             # only evaluate ckpt/best_G_ema.pt of an existing run (no training)
+
+
+def transition_weight(progress: float, window: tuple) -> float:
+    """Class weight lambda at this fraction of the budget: 0 before the window, linear inside it, 1 after it."""
+    if not window:
+        return 1.0
+    start, end = window
+    return min(max((progress - start) / max(end - start, 1e-8), 0.0), 1.0)
 
 
 def smoke_config(cfg: Task1Config) -> Task1Config:
@@ -224,6 +237,7 @@ def run(cfg: Task1Config) -> dict:
         cfg.G.num_classes = cfg.D.num_classes = num_classes
         G = Generator(cfg.G).to(device)
         D = Discriminator(cfg.D).to(device)
+        D.two_branch = bool(cfg.cond_transition) and num_classes > 0
         if cfg.channels_last and device.type == "cuda":
             G = G.to(memory_format=torch.channels_last)
             D = D.to(memory_format=torch.channels_last)
@@ -299,7 +313,8 @@ def run(cfg: Task1Config) -> dict:
             if track_best and m["fid"] < best_fid:
                 best_fid = m["fid"]
                 torch.save({"G_ema": G_ema.state_dict(), "config": dataclasses.asdict(cfg), "metrics": m,
-                            "num_classes": num_classes}, rd.path / "ckpt" / "best_G_ema.pt")
+                            "num_classes": num_classes, "cond_scale": G_ema.model.cond_scale.item()},
+                           rd.path / "ckpt" / "best_G_ema.pt")
             return m
 
         def train_step(g_net):
@@ -327,12 +342,15 @@ def run(cfg: Task1Config) -> dict:
                 return None
             best = torch.load(best_path, map_location="cpu", weights_only=False)
             current = {k: v.clone() for k, v in G_ema.state_dict().items()}
+            current_scale = G_ema.model.cond_scale.item()
             G_ema.load_state_dict(best["G_ema"])
+            G_ema.model.cond_scale.fill_(best.get("cond_scale", 1.0))  # the class scale it was trained at
             m = evaluate(cfg.final_eval_n, "best", track_best=False)
             m["periodic_fid"] = best["metrics"].get("fid")
             m.update({k: best["metrics"][k] for k in ("step", "kimg", "hours") if k in best["metrics"]})
             torch.save({"G_ema": best["G_ema"], "config": dataclasses.asdict(cfg), "num_classes": num_classes,
-                        "label_source": label_source, "metrics": m}, rd.path / "G_ema_best.pt")
+                        "label_source": label_source, "metrics": m, "cond_scale": G_ema.model.cond_scale.item()},
+                       rd.path / "G_ema_best.pt")
             with torch.no_grad(), autocast(device, cfg.amp):
                 save_grid(G_ema.model(fixed_z, fixed_c).float(), rd.path / "samples" / "best.png")
                 if num_classes:
@@ -340,6 +358,7 @@ def run(cfg: Task1Config) -> dict:
                     z = torch.randn(len(cls), cfg.G.z_dim, device=device)
                     save_grid(G_ema.model(z, cls).float(), rd.path / "samples" / "best_per_class.png", nrow=8)
             G_ema.load_state_dict(current)
+            G_ema.model.cond_scale.fill_(current_scale)
             return m
 
         if cfg.eval_best:
@@ -367,6 +386,10 @@ def run(cfg: Task1Config) -> dict:
             beta2 = cosine_interp(*cfg.beta2, progress)
             slot.gamma = max(log_cosine_interp(*cfg.gamma, progress), gamma_hold)
             critic.p = cosine_interp(*cfg.aug_p, progress)
+            lam = transition_weight(progress, cfg.cond_transition)
+            G.cond_scale.fill_(lam)
+            G_ema.model.cond_scale.fill_(lam)
+            slot.class_weight = lam
             for opt in (opt_G, opt_D):
                 set_optimizer_hparams(opt, lr=lr, beta2=beta2)
 
@@ -389,7 +412,8 @@ def run(cfg: Task1Config) -> dict:
             if step % cfg.log_every == 0:
                 dt = time.time() - t_log
                 stats = {**to_floats(d_stats), **to_floats(g_stats), "lr": lr, "beta2": beta2, "gamma": slot.gamma,
-                         "aug_p": critic.p, "it_per_s": n_log / max(dt, 1e-9),
+                         "aug_p": critic.p, **({"cond_scale": lam} if cfg.cond_transition else {}),
+                         "it_per_s": n_log / max(dt, 1e-9),
                          "img_per_s": n_log * cfg.batch / max(dt, 1e-9)}
                 if not all(math.isfinite(v) for v in stats.values()):
                     nonfinite_streak += 1
@@ -437,7 +461,8 @@ def run(cfg: Task1Config) -> dict:
         final = evaluate(n_final, "final")
         best_m = finalize_best()
         torch.save({"G_ema": G_ema.state_dict(), "config": dataclasses.asdict(cfg), "num_classes": num_classes,
-                    "label_source": label_source}, rd.path / "G_ema_final.pt")
+                    "label_source": label_source, "cond_scale": G_ema.model.cond_scale.item()},
+                   rd.path / "G_ema_final.pt")
         with torch.no_grad(), autocast(device, cfg.amp):
             grid = G_ema.model(fixed_z, fixed_c).float()
         save_grid(grid, rd.path / "samples" / "final.png")

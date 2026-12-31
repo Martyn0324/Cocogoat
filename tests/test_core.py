@@ -209,6 +209,93 @@ def test_d_step_reports_logit_level_and_pair_spread():
     assert torch.isclose(st["img/logit_mean"], torch.cat([lr_, lf_]).mean(), atol=1e-5)
 
 
+def test_transitional_conditioning_scales_the_class_input_and_saves_no_new_state():
+    """Shahbazi et al. 2022 (arXiv 2201.06578): G(S(z) + lambda E(c)); the critic returns an unconditional and a
+    class score. At lambda 0 the generator ignores the class. Neither model gains a saved tensor, so checkpoints of
+    the other tasks that share these classes (Tasks 2, 4, 5) still load."""
+    from cocogoat.train import EMA
+
+    torch.manual_seed(0)
+    g, d = tiny_gd(32, num_classes=5)
+    keys_g, keys_d = set(g.state_dict()), set(d.state_dict())
+    z = torch.randn(4, 8).repeat(2, 1)
+    c = torch.tensor([0, 1, 2, 3, 4, 3, 2, 1])
+    with torch.no_grad():
+        full = g(z, c)
+        g.cond_scale.fill_(0.0)
+        none = g(z, c)
+        g.cond_scale.fill_(0.5)
+        half = g(z, c)
+    assert torch.allclose(none[:4], none[4:])  # same z, other classes: the same image
+    assert not torch.allclose(full[:4], full[4:], atol=1e-4)
+    assert not torch.allclose(half, full, atol=1e-5) and not torch.allclose(half, none, atol=1e-5)
+    ema = EMA(g)
+    g.cond_scale.fill_(0.3)
+    ema.update(g, 0.9)
+    assert ema.model.cond_scale.item() == pytest.approx(0.3)  # the EMA copy follows the schedule
+
+    x = torch.randn(8, 3, 32, 32)
+    with torch.no_grad():
+        one = d(x, c)
+        d.two_branch = True
+        two = d(x, c)
+    assert one.shape == (8,) and two.shape == (8, 2)
+    assert torch.allclose(two.sum(1), one, atol=1e-5)  # psi + class score is the usual projection logit
+    assert set(g.state_dict()) == keys_g and set(d.state_dict()) == keys_d
+
+
+def test_trainer_weights_the_class_branch_of_a_two_branch_critic():
+    """[B, 2] logits: L = L_uc + w L_c, each branch its own RpGAN pair; R1/R2 and the health statistics use
+    psi + w * class score. At w = 0 a critic step leaves the class embedding where it was."""
+    from cocogoat.tasks.task1_gan64 import PixelCritic
+    from cocogoat.train.adversarial import AdversarialTrainer, CriticSlot, _branch_loss, make_adam
+
+    torch.manual_seed(0)
+    _, d = tiny_gd(32, num_classes=5)
+    d.two_branch = True
+    slot = CriticSlot("img", PixelCritic(d, "", 0.0), make_adam(d.parameters(), 1e-3, 0.99), gamma=1.0,
+                      class_weight=0.0)
+    tr = AdversarialTrainer([slot], torch.device("cpu"), amp=False, reg_every=2)  # even steps add R1/R2
+    real, fake, c = torch.randn(8, 3, 32, 32), torch.randn(8, 3, 32, 32), torch.randint(0, 5, (8,))
+    emb = [p.detach().clone() for p in d.cmap.parameters()]
+    head = d.out.weight.detach().clone()
+    tr.d_step({"img": real}, {"img": fake}, c, step=0)
+    assert emb and all(torch.equal(a, b) for a, b in zip(emb, d.cmap.parameters()))
+    assert not torch.equal(head, d.out.weight)
+
+    slot.class_weight = 0.5
+    with torch.no_grad():
+        lr_, lf_ = d(real, c), d(fake, c)
+    st = tr.d_step({"img": real}, {"img": fake}, c, step=1)
+    assert torch.isclose(st["img/d_loss"], rpgan_d_loss(lr_[:, 0], lf_[:, 0])
+                         + 0.5 * rpgan_d_loss(lr_[:, 1], lf_[:, 1]), atol=1e-6)
+    assert torch.isclose(st["img/d_loss_c"], rpgan_d_loss(lr_[:, 1], lf_[:, 1]), atol=1e-6)
+    diff = (lr_[:, 0] + 0.5 * lr_[:, 1]) - (lf_[:, 0] + 0.5 * lf_[:, 1])
+    assert torch.isclose(st["img/gap"], diff.mean(), atol=1e-5)
+    assert torch.isclose(st["img/pair_std"], diff.std(), atol=1e-5)
+
+    xr = real.clone().requires_grad_(True)
+    lg = d(xr, c)
+    r1 = gradient_penalty(lg[:, 0] + 0.5 * lg[:, 1], xr).mean().detach()
+    st = tr.d_step({"img": real}, {"img": fake}, c, step=2)
+    assert torch.isclose(st["img/r1"], r1, rtol=1e-4)
+
+    with torch.no_grad():
+        lr_, lf_ = d(real, c), d(fake, c)
+    g_loss, _ = tr.g_adversarial_loss({"img": real}, {"img": fake}, c)
+    assert torch.isclose(g_loss, rpgan_g_loss(lr_[:, 0], lf_[:, 0])
+                         + 0.5 * rpgan_g_loss(lr_[:, 1], lf_[:, 1]), atol=1e-6)
+    with pytest.raises(AssertionError, match=r"\[B\] or \[B, 2\]"):  # e.g. patch logits are not read as branches
+        _branch_loss(rpgan_d_loss, torch.zeros(8, 3), torch.zeros(8, 3), 1.0)
+
+
+def test_task1_class_weight_ramps_over_its_window():
+    from cocogoat.tasks.task1_gan64 import transition_weight
+
+    assert transition_weight(0.05, ()) == 1.0  # no window: conditional from the start
+    assert [transition_weight(p, (0.1, 0.3)) for p in (0.0, 0.1, 0.2, 0.3, 0.9)] == pytest.approx([0, 0, 0.5, 1, 1])
+
+
 def test_task3_holds_r1_r2_weights_constant():
     """The Colab run's image critic diverged once gamma_img decayed below ~0.4, and a bench stress test
     (gamma 2 -> 0.2 from a shared checkpoint) doubled the critic's pair spread and worsened FD."""

@@ -105,6 +105,11 @@ class Generator(nn.Module):
         self.cond = ConditionEmbedding(cfg.cond_dim, cfg.num_classes, cfg.cond_vector_dim)
         in_dim = cfg.z_dim + (cfg.cond_dim if self.cond.enabled else 0)
         self.mapping = MLP([in_dim] + [cfg.w_dim] * cfg.mapping_layers)
+        # Scale of the class input (transitional conditioning, Shahbazi et al. 2022, arXiv 2201.06578: 0 =
+        # unconditional, ramped to 1 by the trainer). A buffer, so the EMA copy and torch.compile follow it; not
+        # saved (persistent=False), so checkpoints written before it existed still load: whoever saves weights
+        # trained or evaluated at another scale saves the scale next to them.
+        self.register_buffer("cond_scale", torch.ones(()), persistent=False)
         c4 = chans[4]
         self.input = kaiming_(nn.Linear(cfg.w_dim, c4 * 16))
         self.ups = nn.ModuleDict()
@@ -129,7 +134,7 @@ class Generator(nn.Module):
         parts = [normalize_2nd_moment(z)]
         if self.cond.enabled:
             assert c is not None, "conditional generator needs c"
-            parts.append(normalize_2nd_moment(self.cond(c)))
+            parts.append(self.cond_scale * normalize_2nd_moment(self.cond(c)))
         return self.mapping(torch.cat(parts, dim=1))
 
     def synthesis(self, w: torch.Tensor) -> torch.Tensor:
@@ -149,6 +154,8 @@ class Generator(nn.Module):
 
 
 class Discriminator(nn.Module):
+    two_branch = False  # transitional conditioning: return the unconditional and the class score separately
+
     def __init__(self, cfg: DiscriminatorConfig):
         super().__init__()
         self.cfg = cfg
@@ -203,5 +210,8 @@ class Discriminator(nn.Module):
             phi = phi.float()
             logit = self.out(phi).squeeze(1)
             if self.cmap.enabled and c is not None:
-                logit = logit + (phi * self.cmap(c).float()).sum(dim=1) / math.sqrt(self.feat_dim)
+                proj = (phi * self.cmap(c).float()).sum(dim=1) / math.sqrt(self.feat_dim)
+                if self.two_branch:  # [unconditional score, class score]: the trainer gives each its own loss
+                    return torch.stack([logit, proj], dim=1)
+                logit = logit + proj
         return logit

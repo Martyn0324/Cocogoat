@@ -58,6 +58,29 @@ class CriticSlot:
     gamma: float = 1.0           # current R1/R2 weight (updated by the schedule)
     r2: bool = True              # R3GAN uses both R1 and R2
     params: list = field(default_factory=list)
+    class_weight: float = 1.0    # weight w of the class branch of a critic that returns [B, 2] logits
+                                 # (transitional conditioning); 1-D logits ignore it
+
+
+def _check_logits(logits: torch.Tensor) -> None:
+    assert logits.dim() == 1 or (logits.dim() == 2 and logits.shape[1] == 2), \
+        f"critic logits must be [B] or [B, 2] (unconditional, class score), got {tuple(logits.shape)}"
+
+
+def _combined(logits: torch.Tensor, w: float) -> torch.Tensor:
+    """One score per sample: 1-D logits as they are; [unconditional, class] pairs as psi + w * class score."""
+    _check_logits(logits)
+    return logits if logits.dim() == 1 else logits[:, 0] + w * logits[:, 1]
+
+
+def _branch_loss(fn, real: torch.Tensor, fake: torch.Tensor, w: float):
+    """(fn on 1-D logits, None); for [B, 2] logits (L_uc + w L_c, (L_uc, L_c)), each branch its own real-fake
+    pairs (Shahbazi et al. 2022, arXiv 2201.06578, as tested on the 32 px bench)."""
+    _check_logits(real)
+    if real.dim() == 1:
+        return fn(real, fake), None
+    uc, cls = fn(real[:, 0], fake[:, 0]), fn(real[:, 1], fake[:, 1])
+    return uc + w * cls, (uc, cls)
 
 
 def _detach_dict(d: dict[str, torch.Tensor], requires_grad: bool) -> dict[str, torch.Tensor]:
@@ -111,20 +134,23 @@ class AdversarialTrainer:
             with autocast(self.device, use_amp), depthwise_shift_mode(do_reg and self.shift_for_reg):
                 lr_ = critic.head(enc_r, cc)
                 lf_ = critic.head(enc_f, cc)
-            loss = rpgan_d_loss(lr_, lf_)
+            w = slot.class_weight
+            loss, parts = _branch_loss(rpgan_d_loss, lr_, lf_, w)
             stats[f"{slot.name}/d_loss"] = loss.detach()
-            lr_d, lf_d = lr_.detach().float(), lf_.detach().float()
+            if parts is not None:  # each branch's own loss (log 2 = no better than chance)
+                stats[f"{slot.name}/d_loss_uc"], stats[f"{slot.name}/d_loss_c"] = parts[0].detach(), parts[1].detach()
+            lr_d, lf_d = _combined(lr_.detach().float(), w), _combined(lf_.detach().float(), w)
             stats[f"{slot.name}/gap"] = (lr_d - lf_d).mean()
             # health: spread of the real-fake differences (noise when large with a small gap), and the logits'
             # common level, which the RpGAN loss leaves free to drift
             stats[f"{slot.name}/pair_std"] = (lr_d - lf_d).std()
             stats[f"{slot.name}/logit_mean"] = torch.cat([lr_d, lf_d]).mean()
             if do_reg:
-                r1 = gradient_penalty(lr_, list(enc_r.values())).mean()
+                r1 = gradient_penalty(_combined(lr_, w), list(enc_r.values())).mean()
                 reg = r1
                 stats[f"{slot.name}/r1"] = r1.detach()
                 if slot.r2:
-                    r2 = gradient_penalty(lf_, list(enc_f.values())).mean()
+                    r2 = gradient_penalty(_combined(lf_, w), list(enc_f.values())).mean()
                     reg = reg + r2
                     stats[f"{slot.name}/r2"] = r2.detach()
                 loss = loss + (slot.gamma / 2.0) * self.reg_every * reg
@@ -151,7 +177,7 @@ class AdversarialTrainer:
                     lr_ = critic.head(critic.encode(real), cc)
                 lf_ = critic.head(critic.encode(fake), cc)
             critic.fast = False
-            lg = rpgan_g_loss(lr_, lf_)
+            lg, _ = _branch_loss(rpgan_g_loss, lr_, lf_, slot.class_weight)
             stats[f"{slot.name}/g_loss"] = lg.detach()
             total = total + slot.g_weight * lg
         return total, stats

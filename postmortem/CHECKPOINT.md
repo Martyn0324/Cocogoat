@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~11:05 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~11:40 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -60,7 +60,17 @@ dd712f4 vae_cost.py --task 3: Task 3's VAE critic phase was +56% FLOPs (+41% wit
 2e1bc7f Task2Config.vae_profile_steps (default 0): torch.profiler tables profile_critic_off/on.txt in the VAE folder
 (StepProfiler in tasks/common.py; skips 8 steps per phase). Task 5 notebook explains the override. The profiler
 leaves one Kineto thread, hence a new fork warning in the suite (harmless).
-Full suite after 2e1bc7f: 74 passed (203 s, OMP_NUM_THREADS=1). Run tests with
+c01429d resize decoder for Tasks 3/5 + load_compatible pre-check (see V_resize below) + Task 3 smoke test.
+9341581 report cost line. 9357f6c `SRConfig.up` ("subpixel" default, "resize" option; same FLOPs, tested) and
+sr_bench --up / seam ratios / reseed / final.pt. NEXT COMMIT (this checkpoint's): transitional conditioning in
+Task 1: `Task1Config.cond_transition` (default (), notebook OVERRIDE sets [0.1, 0.3]); Generator.cond_scale
+(non-persistent buffer: no state_dict change, so Task 4 checkpoints still load through load_compatible);
+Discriminator.two_branch (returns [psi, class score]); AdversarialTrainer: [B, 2] logits -> L_uc + w L_c with
+CriticSlot.class_weight, GP and gap/pair_std/logit_mean on psi + w*class, logs d_loss_uc / d_loss_c; other shapes
+assert. best/final checkpoints store cond_scale; finalize_best restores it. Tests: 3 unit + Task 1 e2e smoke
+(first Task 1 end-to-end test); 5 mutations caught. torch.compile (aot_eager, inductor; CPU) follows the
+in-place buffer with one frame.
+Full suite after 2e1bc7f: 74 passed (203 s, OMP_NUM_THREADS=1); after 9357f6c: 79 passed. Run tests with
 OMP_NUM_THREADS=1 while benches run: with default threads one smoke test took 155 s instead of 12 s.
 
 ## Running jobs ($S = /tmp/claude-0/s/896917236125/scratchpad; the scratchpad survived one worker restart)
@@ -71,15 +81,14 @@ running in the priority order of $S/cpu_prio.txt; one-off python processes take 
 - t3/L_hold (lgan_bench, gamma held 2/1) and t3/L_def (gamma 2->0.2, 1->0.1), 4000 steps, on
   t3/V0_s2000_vae.pt. Compare: `python bench/lshow.py "$S/t3/L_*/log.jsonl"`. ~5 s/step on a shared core.
 - t3/V_resize: DONE (stopped at step 2000): psnr 23.04 lpips 0.104 fd 134 (floor 123), seams c4 [0.98, 0.901]
-  vs V0 at 2000: 22.03, 0.126, 209, [1.141, 1.308]. Decision made and implemented (commit after 2e1bc7f):
+  vs V0 at 2000: 22.03, 0.126, 209, [1.141, 1.308]. Decision made and implemented (c01429d):
   up="resize" in Task 3 `_vae_stage_defaults()` and Task 5 `_vae_stage()` and their smoke configs; VAEConfig
   default stays "subpixel". Same commit: load_compatible checks keys/shapes before loading (no half-loaded fresh
   starts), train_vae resumes through it (a mismatched VAE checkpoint is archived instead of crashing), and a Task
   3 end-to-end smoke test (synthetic array).
 - pan/A65: DONE (result in the report, Task 2, and evidence.md).
-- t1/C_ctrl (gan_bench --classes 100, 4000 steps; resumed at 3000, running since ~09:45, step 3361 at 09:54);
-  t1_chain.sh starts t1/C_trans (--transition 0.1 0.3) when C_ctrl ends. Compare: `python bench/show.py
-  "$S/t1/C_*/log.jsonl"`.
+- t1/C_ctrl, t1/C_trans: DONE. Neither collapsed within classes (div 1.2-1.3); step 4000 FD 609 vs 466, P 0.52
+  both, R 0.30 vs 0.27; C_trans behind until 2500. Table in evidence.md; report Task 1 updated; ported (above).
 - t3/V_crop32 (vae_bench, V0's args + `--crop 32 --steps 12000 --eval_every 1000`): started by $S/vcrop_watch.sh
   once V_resize has stopped (memory), snapshots steps 4000/8000 into t3/V_crop32_s4000/_s8000 with seam_check
   (log $S/vcrop_orch.log), stops it at 8000. Compare at equal compute and schedule progress: crop step 4000 vs
@@ -103,8 +112,8 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
 ## Next steps
 1. When results land, fill the "running" items in postmortem.md: Task 2 pan proxy (abs vs win at c42 in the
    strong-copy regime; validation-chosen checkpoint vs copy); Task 3 L_def vs L_hold (also decides whether Task 5
-   should stop decaying gamma_lat / gamma_T 1.0 -> 0.1, Task 3's failure pattern); seams A/B (recommend
-   `up="resize"` or not); Task 1 C_ctrl vs C_trans.
+   should stop decaying gamma_lat / gamma_T 1.0 -> 0.1, Task 3's failure pattern); V_crop32; S_sub vs S_res.
+   (Done: seams A/B -> resize; Task 1 C_ctrl vs C_trans -> transition ported, on in the notebook.)
 2. Optional benches (CPU-cheap first): SR with a 1x1 conv before the last pixel shuffle (sr_bench; -24% SR
    FLOPs, quality unknown); VAE crop training at equal compute (needs a crop option in train_vae).
 3. Full pytest before the final commit; delete postmortem_draft.md once the report is final.

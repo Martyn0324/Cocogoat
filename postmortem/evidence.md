@@ -346,3 +346,24 @@ torch's formula gave 814.5 / 894.9 GFLOP and VAE shares of 77.6% / 70.6% (wrong)
 - Colab rates (Task 5 log): 1.83 it/s before the critic, 1.27 it/s after, at batch 32: 12.4 TFLOP per step x
   1.83 = ~23 TFLOP/s of matmul/conv work before; 15.0 TFLOP x 1.27 = ~19 TFLOP/s after. The critic phase added
   ~22% of the FLOPs (first counted as ~10%: see the correction) and ~44% of the time.
+
+## Task 1: transitional conditioning A/B (bench/gan_bench.py, 2026-12-31)
+32 px, 2,000 train / 2,000 test images, 100 classes (k-means on ResNet-18 features; 1-50 images per class, median
+18), batch 32, 4,000 steps, gamma 2,
+seed 0, one run each. C_ctrl: conditional from the start. C_trans: `--transition 0.1 0.3` (paper mode: separate
+unconditional and class losses, L_uc + lambda L_c; class input of G scaled by lambda). FD / precision / recall
+(ResNet-18 features at 64 px, 2,000 samples, not Inception FID); div = within-class ResNet-feature diversity, fakes / reals, 10 largest classes (EMA generator).
+
+| step | C_ctrl FD | P | R | div | C_trans FD | P | R | div |
+|---|---|---|---|---|---|---|---|---|
+| 500 | 1323.4 | 0.46 | 0.00 | 0.99 | 1456.8 | 0.09 | 0.01 | 1.37 |
+| 1000 | 935.6 | 0.27 | 0.02 | 1.17 | 996.3 | 0.13 | 0.05 | 1.28 |
+| 1500 | 707.4 | 0.38 | 0.09 | 1.24 | 827.7 | 0.19 | 0.11 | 1.21 |
+| 2000 | 649.6 | 0.42 | 0.14 | 1.26 | 628.7 | 0.33 | 0.13 | 1.24 |
+| 2500 | 547.5 | 0.46 | 0.20 | 1.21 | 586.2 | 0.38 | 0.20 | 1.26 |
+| 3000 | 568.3 | 0.51 | 0.22 | 1.27 | 546.8 | 0.47 | 0.25 | 1.28 |
+| 3500 | 624.6 | 0.50 | 0.25 | 1.28 | 529.9 | 0.48 | 0.27 | 1.24 |
+| 4000 | 609.2 | 0.52 | 0.30 | 1.32 | 465.9 | 0.52 | 0.27 | 1.23 |
+
+Neither arm collapsed within classes (div > 1 throughout). Ported to Task 1 as `cond_transition`; compiled
+generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class scale with one compiled frame.

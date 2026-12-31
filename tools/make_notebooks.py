@@ -112,10 +112,15 @@ display(Markdown(open('/content/drive/MyDrive/Cocogoat/runs/probe/report.md').re
 HOURS = 3.5
 # Post-mortem rerun (fp32 critic head; logs logit_mean / pair_std): a NEW folder. runs/task1_v2 holds the run
 # that collapsed after ~9k steps: on that folder this run would be skipped or continue from collapsed weights.
-RUN_DIR = '/content/drive/MyDrive/Cocogoat/runs/task1_v3'""",
+RUN_DIR = '/content/drive/MyDrive/Cocogoat/runs/task1_v3'
+# Transitional conditioning (Shahbazi et al. 2022, against within-class collapse): the class input is phased in
+# between 10% and 30% of HOURS; the critic scores images with and without the class, with separate losses.
+# 32 px bench, one seed: FD 466 with it vs 609 without at the end, no collapse in either arm. '{}' turns it off
+# (then this run tests the fp32 critic head alone).
+OVERRIDE = '{"cond_transition": [0.1, 0.3]}'""",
             """# 6) Training (resumes automatically after a disconnect). At the end both the final model and the best
 #    checkpoint seen during training are evaluated on 50k samples (G_ema_final.pt / G_ema_best.pt).
-!python -m cocogoat.tasks.task1_gan64 --dataset genshin --hours {HOURS} --run_dir {RUN_DIR}""",
+!python -m cocogoat.tasks.task1_gan64 --dataset genshin --hours {HOURS} --run_dir {RUN_DIR} --override '{OVERRIDE}'""",
             """# 6b) Optional, no training: evaluate the best checkpoint of an OLD run on 50k samples
 #     (writes G_ema_best.pt, samples/best.png, samples/best_per_class.png and best_metrics.json there).
 OLD_RUN = '/content/drive/MyDrive/Cocogoat/runs/task1'

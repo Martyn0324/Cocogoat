@@ -566,6 +566,33 @@ def test_tasks_3_and_5_train_resize_vaes_and_saved_vaes_keep_their_up_sampler(tm
         assert len(ups) == 2 and all(isinstance(m, cls) for m in ups)
 
 
+def test_task1_smoke_run_with_transitional_conditioning_goes_end_to_end(tmp_path, monkeypatch):
+    """Class-conditional run with the class phased in: trains, evaluates, and exports the best checkpoint with the
+    class scale it was evaluated at (the scale is not part of the weights)."""
+    import json
+
+    import numpy as np
+
+    import cocogoat.tasks.task1_gan64 as t1
+
+    monkeypatch.setattr(t1, "LOCAL_CACHE", tmp_path / "cache")
+    arr = tmp_path / "images.npy"
+    np.save(arr, np.random.default_rng(0).integers(0, 256, (96, 64, 64, 3), dtype=np.uint8))
+    run = tmp_path / "task1_smoke"
+    t1.main(["--smoke", "--dataset", "array", "--data_path", str(arr), "--num_clusters", "4", "--run_dir", str(run),
+             "--device", "cpu", "--override", '{"cond_transition": [0.0, 1.0]}'])
+    summary = json.loads((run / "final_metrics.json").read_text())
+    assert summary["num_classes"] == 4 and np.isfinite(summary["final"]["fid"])
+    logs = [json.loads(line) for line in (run / "metrics.jsonl").read_text().splitlines()]
+    train = [r for r in logs if r.get("kind") == "train"]
+    assert train and all(0.0 <= r["cond_scale"] < 1.0 for r in train)  # 9 steps stay early in the time budget
+    assert all("img/d_loss_c" in r for r in train)  # the critic scores the class on its own branch
+    best = torch.load(run / "ckpt" / "best_G_ema.pt", weights_only=False)
+    exported = torch.load(run / "G_ema_best.pt", weights_only=False)
+    assert 0.0 <= best["cond_scale"] < 1.0 and exported["cond_scale"] == best["cond_scale"]
+    assert "cond_scale" in torch.load(run / "G_ema_final.pt", weights_only=False)
+
+
 def test_task3_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
     """VAE stage (resize decoder, adversarial phase with vae_backward), latent encoding, latent GAN, final eval."""
     import json

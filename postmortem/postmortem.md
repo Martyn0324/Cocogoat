@@ -23,7 +23,7 @@ the CPU benches that produced the new measurements are in `bench/`.
 
 | Task | Colab result | Failure | Most likely root cause | Fix (status) | Expected with the fix |
 |---|---|---|---|---|---|
-| 1. GAN 64 px | Best FID 40.3 (50k) at 8.8k steps; final FID 169 | Within-class mode collapse after ~9k steps | Open: the critic's verdicts turned to noise (pair spread ~7 at zero gap) from ~8.5k steps; the precision and blind-spot mechanisms below are the candidates | fp32 critic head + level/spread logging (done); best checkpoint exported (done); see Task 1 | No collapse if the precision mechanism caused it; otherwise the new logs name the cause. The best checkpoint (FID ~40) is kept either way |
+| 1. GAN 64 px | Best FID 40.3 (50k) at 8.8k steps; final FID 169 | Within-class mode collapse after ~9k steps | Open: the critic's verdicts turned to noise (pair spread ~7 at zero gap) from ~8.5k steps; the precision and blind-spot mechanisms below are the candidates | fp32 critic head + level/spread logging (done); best checkpoint exported (done); transitional conditioning ported, on in the notebook (done); see Task 1 | No collapse if precision or conditioning caused it; otherwise the blind spot remains. The best checkpoint (FID ~40) is kept either way |
 | 2. VAE + world model | t+1 latent MSE 0.028-0.039, worse than copy-last-frame (0.020) | Predictions worse than not moving | Established: every evaluation prediction used an untrained temporal position. Also memorisation (19M params, 5,130 frames) | Window = trained positions only; validation-chosen checkpoint; dropout option (done, tested) | t+1 error without the position penalty (-3% to -7% on the proxy, least where the model memorises) and at the validation minimum (-9% vs the final model on the proxy); long rollouts gain from the window only once the model stops memorising. In a Shelter-like proxy (copy is strong, no memorisation) the same trained model beats copy by 32% at t+1 with the window and loses to it at the Colab positions |
 | 2.1 Long-term memory | No measurable difference | Comparison had no confidence intervals | Same memorisation as Task 2 (rotary time positions, so not the position bug) | Paired bootstrap CIs; validation-chosen checkpoints (done) | A meaningful A/B once the base model beats copy |
 | 3. Latent GAN | FID 64.8 vs reals, 27.2 vs decoded reals; stalled from 11.8k steps | Image critic diverged; decoder floor high | Established: image critic diverged once its R1/R2 weight decayed (gamma 2 -> 0.2). Likely: the VAE decoder (rFID 33) caps FID vs reals | gamma held (done, 0d0b7af); longer VAE budget; resize decoder in the VAE (done, tested) | Training keeps improving after 12k steps; FID vs decoded reals below 27; FID vs reals limited by the VAE until its decoder improves |
@@ -57,9 +57,10 @@ the CPU benches that produced the new measurements are in `bench/`.
    To continue it with the old decoder instead, pass `{"vae_stage": {"vae": {"up": "subpixel"}}}` as the
    override (Task 5: `OVERRIDE`; Task 3: add `--override '...'` to the training command).
 4. **Task 1.** New `RUN_DIR` (default now `runs/task1_v3`: on `task1_v2` the finished run would be skipped, or
-   with a larger budget continue from the collapsed weights), same settings. The run now logs the critic's logit
-   level and pair spread (`logit_mean`, `pair_std`). If it collapses again, a drifting level points at precision
-   (candidate 1); a stable level with a growing spread points at candidates 2-3.
+   with a larger budget continue from the collapsed weights), same settings, plus transitional conditioning
+   (`OVERRIDE = '{"cond_transition": [0.1, 0.3]}'`, the notebook's new default; `'{}'` tests the fp32 head
+   alone). The run now logs the critic's logit level and pair spread (`logit_mean`, `pair_std`) and the losses of
+   its unconditional and class branches. If it collapses again, candidates 1 and 3 are not enough (see Task 1).
 5. **Task 4.** Only if more base budget is available: the base stage was still improving. First, for a baseline
    of the new CLIP-space distance: in Drive, rename `runs/task4/eval` to `eval_run1`, then Run all with the same
    budgets. The finished base and SR stages are skipped; the data step re-downloads on a fresh VM (~20-30 min);
@@ -84,8 +85,10 @@ the CPU benches that produced the new measurements are in `bench/`.
 lazy regularisation every 8 steps (a toy with Adam reaches the same equilibrium for k = 4, 8, 16); the bf16
 penalty gradient (cosine 0.9995 to fp32 on the real critic); the CUDA-only depthwise path (identical in fp32).
 The 32 px benches (same trainer, critic, schedules and augmentation; unconditional and 100-class) did not
-collapse in 6,000 steps. A 100-class bench on 2,000 images (20 per class, below the regime of candidate 3) with and
-without transitional conditioning is running (`bench/gan_bench.py --transition`).
+collapse in 6,000 steps. Nor did a 100-class bench on 2,000 images (k-means classes of 1-50 images, median 18:
+the regime of candidate 3), with or without transitional conditioning (`bench/gan_bench.py --transition 0.1 0.3`;
+32 px, 4,000 steps, one seed each): within-class diversity of fakes over reals (ResNet-18 features, 10 largest
+classes) was 1.2-1.3 in both arms from step 1,500 on, and never below 0.99.
 
 **Candidates for the root cause (open).**
 1. *Precision.* RpGAN sees only real-fake differences, so nothing anchors the critic's output level, and the
@@ -105,10 +108,18 @@ without transitional conditioning is running (`bench/gan_bench.py --transition`)
    (`G(S(z) + lambda_t E(c))`, critic loss `L_uc + lambda_t L_c` with separate unconditional and class branches).
    Evidence against it as Task 1's cause: ~460 images per class (above the paper's regime), and Task 3 trained
    on the same images and labels, with class-conditional generator and critics, without within-class collapse.
+   Bench (above): the control did not collapse, so the bench cannot show that the transition prevents collapse.
+   With the transition the run was behind until step 2,500 (unconditional until 10% of training, class phased in
+   until 30%) and ahead at the end: FD 466 vs 609, precision 0.52 vs 0.52, recall 0.27 vs 0.30. One seed each,
+   and the control's FD rose from 548 (step 2,500) to 609, so part of that gap may be noise. Ported to Task 1
+   (`cond_transition`, tested; the critic's two branches are logged as `img/d_loss_uc` / `img/d_loss_c`).
 
 **Fix and expected result.** The best checkpoint is exported (G_ema_best.pt, FID 40.3), so the run's best result
-is never lost. With the fp32 head, if (1) caused the collapse the next run trains past 9k steps and its FID keeps
-falling below 40; if it still collapses, the logged level and pair spread distinguish (1) from (2)/(3).
+is never lost. The next run has the fp32 head (against 1) and, as the notebook now sets it, transitional
+conditioning (against 3); `OVERRIDE = '{}'` turns the latter off. Expected: training past 9k steps without
+collapse, FID below 40. If it still collapses, neither change was enough and the blind spot (2) remains, with
+`--mbstd_same_class` as its candidate fix (bench only so far); the logged level, pair spread and class-branch loss
+show what the critic did. If it does not collapse, this run cannot tell (1) from (3); a run with `'{}'` would.
 
 ## Task 2 / 2.1: VAE + latent world model
 

@@ -52,5 +52,8 @@ The first full run took 3.5 h and 30k steps, reaching **FID 111.2**. The samples
 
 A later run reached FID 40.3 (50k) at 8.8k steps, then collapsed within each class (final FID 169). The critic head
 now runs in fp32 under bf16 autocast, and the run logs the critic's logit level and pair spread (`logit_mean`,
-`pair_std`). Rerun with the same settings; if it collapses again, those two curves tell the candidate causes apart
+`pair_std`). The notebook also phases the class condition in between 10% and 30% of the budget (transitional
+conditioning, Shahbazi et al. 2022: `OVERRIDE = '{"cond_transition": [0.1, 0.3]}'`; `'{}'` turns it off). Rerun in
+the new folder `runs/task1_v3`. If it no longer collapses, the run cannot say which of the two changes fixed it; if it
+collapses again, neither did, and the blind spot of the minibatch statistic is the remaining candidate
 (`postmortem/postmortem.md`, Task 1).
