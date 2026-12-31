@@ -106,7 +106,10 @@ def scene_prompt_bank() -> list[str]:
 
 def _vae_stage() -> Task2Config:
     c = Task2Config()
-    c.vae = VAEConfig(channels=(64, 128, 256, 256), blocks=(1, 2, 2, 2))
+    # up="resize": no latent-cell seams (Colab's VAE had row seams of 1.34), and sharper at equal steps on the 64 px
+    # bench (postmortem, Task 5 review, "Image quality" item 1). VAEConfig's default stays "subpixel" for
+    # checkpoints saved without the field.
+    c.vae = VAEConfig(channels=(64, 128, 256, 256), blocks=(1, 2, 2, 2), up="resize")
     c.vae_hours = 1.5
     c.vae_batch = 32
     c.vae_D = DiscriminatorConfig(channels={256: 32, 128: 64, 64: 128, 32: 256, 16: 256, 8: 256, 4: 256}, blocks=1,
@@ -204,6 +207,7 @@ def smoke_config(cfg: Task5Config) -> Task5Config:
     cfg.low_res, cfg.hr_res, cfg.frames_per_clip, cfg.hr_every, cfg.holdout_clips = 64, 128, 12, 4, 1
     cfg.vae_stage = task2_world.smoke_config(Task2Config())
     cfg.vae_stage.max_steps = 4
+    cfg.vae_stage.vae.up = _vae_stage().vae.up  # the full run's up-sampler
     cfg.G_img = LatentGeneratorConfig(latent_channels=16, latent_size=8, z_global_dim=8, w_dim=16, cond_dim=8,
                                       cond_vector_dim=768, width=16, depth=1, heads=2, expansion=2.0)
     cfg.wm = WorldModelConfig(latent_channels=16, latent_size=8, patch=1, dim=16, depth=1, heads=2, max_frames=8,

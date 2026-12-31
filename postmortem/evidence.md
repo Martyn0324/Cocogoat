@@ -117,6 +117,30 @@ gamma rests on the Colab divergence (Task 3 image critic) plus these critic-heal
   (V0: 0.997/1.327 and 0.918/1.184). Rows slightly *below* 1: jumps across cell rows 10% smaller than
   elsewhere, i.e. mild smoothing; nearest-neighbour shortcuts alone would give > 1, so this comes from the
   learned layers. Step 2000 decides (V0 at 2000: 22.03, 0.126, 209; seams 1.141/1.308).
+- t3/V_resize step 2000 (the run then stopped): PSNR 23.04, LPIPS 0.104, FD 133.9 (floor 123.1); cell 4
+  seam_v/h 0.98/0.901, cell 2 0.989/0.915 (real 1.001/0.998). Against V0 at step 2000: +1.0 dB, LPIPS -18%, FD
+  excess over the floor 10.8 vs 85.9; seams |1 - ratio| 0.02/0.10 vs 0.14/0.31.
+  - At equal compute: V_resize's step costs ~8% more at this scale (below), so it matches V0 at step ~2160.
+    V0 has no evaluation there. A linear projection from its steps 1000 and 2000 gives 22.3 dB, 0.116, FD 168,
+    and it overstates V0 (its curves flatten), so V_resize still leads.
+  - One run (seed) per arm; the two checkpoints agree in direction. A 64 px f4 VAE, not the f8 VAEs of Tasks 3
+    and 5. The mechanism acts at every x2 stage, so I expect it to carry over: untested. Each output position of
+    a sub-pixel convolution has its own weights, unequal from random initialisation on (Aitken et al., arXiv
+    1707.02937); resize-convolution has none (Odena, Dumoulin and Olah, "Deconvolution and Checkerboard
+    Artifacts", Distill 2016, doi 10.23915/distill.00003).
+  - The old decoder's weight-free shortcut is row/column asymmetric as well. ResidualUp's channel duplication +
+    pixel shuffle fills the top row of each 2x2 cell from input channel 2o and the bottom row from 2o + 1, with
+    both pixels of a row equal. That fits seams that are mostly row seams (V0 and Colab's Task 5 VAE).
+  - Rows stay ~10% smoother across cell edges than inside cells, at both checkpoints. Open; much weaker than V0's
+    +31% and in the less visible direction. A candidate, not tested: the encoder's ResidualDown shortcut. When it
+    doubles the channels (group 2: 32 -> 64 -> 128 here; 64 -> 128 -> 256 in Tasks 3/5), it averages the top and
+    the bottom row of each 2x2 cell into separate channels, keeping vertical detail and dropping horizontal detail.
+  - An untested alternative at the old cost: ICNR initialisation (Aitken et al.) starts the sub-pixel weights
+    equal. It would leave the shortcut's asymmetry, which has no weights.
+  - Decision: Tasks 3 and 5 train their VAEs with up="resize" (`_vae_stage_defaults()`, `_vae_stage()`; smoke
+    runs too). VAEConfig's default stays "subpixel" for checkpoints saved without the field. Tests:
+    `test_tasks_3_and_5_train_resize_vaes_and_saved_vaes_keep_their_up_sampler` and
+    `test_task3_smoke_run_goes_end_to_end`.
 - Task 5 VAE training log (Drive task5 vae/log.txt; 256 px, 9.78M params, D 4.03M): 7,500 logged steps in 1.5 h
   (1.83 it/s, 1.27 it/s once the adversarial term starts at step ~3,300) against 39.5k steps for Task 3's VAE.
   Train LPIPS 0.459 (500) -> 0.264 (2k) -> 0.213 (4k) -> 0.185 (6k) -> 0.164 (7.5k): still falling ~0.01 per 500
@@ -177,6 +201,9 @@ gamma rests on the Colab divergence (Task 3 image critic) plus these critic-heal
 - Bench scale (64 px), estimated from component counts: VAE fwd+bwd 2.0 -> 2.8 GFLOP per image against
   LPIPS-VGG ~7.5 (the 256 px count / 16), EQ ~0.3 and the critic ~2.4: resize adds ~8% per step there, so V0
   at step ~2160 matches V_resize at step 2000 in compute.
+- Task 3's VAE stage (64 px, f8; `vae_cost.py --task 3 --res 64 --batch 4 --repeats 2 --up resize`): before the
+  critic 28.2 GFLOP per image (subpixel 23.7, +19%); critic on, with vae_backward, 38.0 (33.5, +13%). CPU time
+  0.74 s vs 0.75 s (within noise).
 
 ## Task 2 strong-copy proxy (bench/wm_pan_bench.py, run pan/A65; 2026-12-31)
 - Args: n_train 256 shots x 20 frames, n_val 64, n_test 256, test_frames 84, speed 0.1-0.5 px/frame, dim 192,

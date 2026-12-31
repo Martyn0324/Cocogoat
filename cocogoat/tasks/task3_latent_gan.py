@@ -73,7 +73,9 @@ from cocogoat.train.adversarial import AdversarialTrainer, Critic, CriticSlot, m
 def _vae_stage_defaults() -> Task2Config:
     c = Task2Config()
     c.vae_hours = 1.0
-    c.vae = VAEConfig()
+    # Resize up-sampling: no latent-cell seams, and sharper at equal steps on the 64 px bench (postmortem, Task 5
+    # review, "Image quality" item 1). VAEConfig's default stays "subpixel" for checkpoints saved without the field.
+    c.vae = VAEConfig(up="resize")
     return c
 
 
@@ -128,6 +130,7 @@ def smoke_config(cfg: Task3Config) -> Task3Config:
     cfg.smoke = True
     cfg.vae_stage = task2_world.smoke_config(Task2Config())
     cfg.vae_stage.max_steps = 4
+    cfg.vae_stage.vae.up = _vae_stage_defaults().vae.up  # the full run's up-sampler
     cfg.G = LatentGeneratorConfig(z_global_dim=8, w_dim=16, cond_dim=8, width=32, depth=2, heads=2, expansion=2.0)
     cfg.D_img = DiscriminatorConfig(channels={64: 16, 32: 16, 16: 24, 8: 32, 4: 32}, blocks=1, expansion=2.0, heads=2)
     cfg.D_lat = DiscriminatorConfig(resolution=8, in_channels=16, channels={8: 32, 4: 32}, blocks=1, attn_res=(8,),

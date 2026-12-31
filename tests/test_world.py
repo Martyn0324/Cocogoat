@@ -3,6 +3,7 @@
 import math
 
 import numpy as np
+import pytest
 import torch
 
 from cocogoat.data.video import ClipBank, colored_moving_mnist, detect_cuts, frames_to_segments, synthetic_digits
@@ -538,6 +539,93 @@ def test_resize_up_has_no_sub_pixel_pattern_and_keeps_the_latent_space():
     assert rec.shape == xi.shape and z.shape == (2, 8, 8, 8)  # same latent space as the default decoder
     assert sum(isinstance(m, ResizeUp) for m in vae.decoder.modules()) == 2
     assert VAEConfig(**base).up == "subpixel"  # configs saved before the option existed load unchanged
+
+
+def test_tasks_3_and_5_train_resize_vaes_and_saved_vaes_keep_their_up_sampler(tmp_path):
+    import dataclasses
+
+    from cocogoat.models.vae import load_vae
+    from cocogoat.nn import ResidualUp, ResizeUp
+    from cocogoat.tasks import task3_latent_gan as t3
+    from cocogoat.tasks import task5_world_gan as t5
+    from cocogoat.tasks.task2_world import Task2Config
+
+    assert t3._vae_stage_defaults().vae.up == t3.Task3Config().vae_stage.vae.up == "resize"
+    assert t5._vae_stage().vae.up == t5.Task5Config().vae_stage.vae.up == "resize"
+    assert t3.smoke_config(t3.Task3Config()).vae_stage.vae.up == "resize"  # smoke runs test the same decoder
+    assert t5.smoke_config(t5.Task5Config()).vae_stage.vae.up == "resize"
+    assert Task2Config().vae.up == "subpixel"  # Task 2 reuses its finished VAEs
+    base = dict(channels=(16, 16, 32), blocks=(1, 1, 1), mid_blocks=1, heads=2, expansion=2.0, latent_channels=8)
+    for up, cls in (("resize", ResizeUp), (None, ResidualUp)):
+        cfg = VAEConfig(**base, **({"up": up} if up else {}))
+        saved = dataclasses.asdict(cfg)
+        if up is None:
+            saved.pop("up")  # a checkpoint saved before the field existed (712b8fb)
+        torch.save({"vae": VAE(cfg).state_dict(), "vae_config": saved}, tmp_path / "vae.pt")
+        ups = [m for m in load_vae(str(tmp_path / "vae.pt")).decoder.modules() if isinstance(m, (ResizeUp, ResidualUp))]
+        assert len(ups) == 2 and all(isinstance(m, cls) for m in ups)
+
+
+def test_task3_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
+    """VAE stage (resize decoder, adversarial phase with vae_backward), latent encoding, latent GAN, final eval."""
+    import json
+
+    import numpy as np
+
+    import cocogoat.tasks.task1_gan64 as t1
+    import cocogoat.tasks.task3_latent_gan as t3
+
+    monkeypatch.setattr(t1, "LOCAL_CACHE", tmp_path / "cache")
+    arr = tmp_path / "images.npy"
+    np.save(arr, np.random.default_rng(0).integers(0, 256, (120, 64, 64, 3), dtype=np.uint8))
+    run = tmp_path / "task3_smoke"
+    t3.main(["--smoke", "--dataset", "array", "--data_path", str(arr), "--labels", "none", "--run_dir", str(run),
+             "--device", "cpu"])
+    assert (run / "vae" / "DONE").exists() and (run / "gan" / "DONE").exists()
+    assert torch.load(run / "vae" / "vae.pt", weights_only=False)["vae_config"]["up"] == "resize"
+    final = json.loads((run / "gan" / "final_metrics.json").read_text())["final"]
+    assert all(np.isfinite(final[k]) for k in ("fid", "vs_decoded_fid", "vae_floor_fid"))
+
+
+def test_an_incompatible_checkpoint_is_archived_without_loading_any_of_it(tmp_path):
+    from types import SimpleNamespace
+
+    from cocogoat.tasks.common import load_compatible
+
+    base = dict(channels=(16, 16, 32), blocks=(1, 1, 1), mid_blocks=1, heads=2, expansion=2.0, latent_channels=8)
+    torch.manual_seed(0)
+    old = VAE(VAEConfig(**base))  # sub-pixel decoder
+    torch.manual_seed(1)
+    new = VAE(VAEConfig(**base, up="resize"))
+    enc_before = {k: v.clone() for k, v in new.encoder.state_dict().items()}
+    (tmp_path / "ckpt").mkdir()
+    torch.save({"vae": old.state_dict()}, tmp_path / "ckpt" / "latest.pt")
+    rd = SimpleNamespace(path=tmp_path, print=lambda *a: None)
+    assert not load_compatible(rd, {"vae": new}, {"vae": old.state_dict()})
+    assert not (tmp_path / "ckpt" / "latest.pt").exists() and list((tmp_path / "ckpt").glob("incompatible_*.pt"))
+    assert all(torch.equal(v, enc_before[k]) for k, v in new.encoder.state_dict().items())  # nothing loaded
+    with pytest.raises(RuntimeError):  # a plain strict load fails too, but only after copying what matches:
+        new.load_state_dict(old.state_dict())
+    assert torch.equal(new.encoder.state_dict()["stem.weight"], old.encoder.state_dict()["stem.weight"])
+    same = VAE(VAEConfig(**base))
+    assert load_compatible(rd, {"vae": same}, {"vae": old.state_dict()})  # a matching checkpoint loads
+    assert all(torch.equal(v, old.state_dict()[k]) for k, v in same.state_dict().items())
+
+
+def test_vae_stage_starts_over_when_its_checkpoint_has_another_decoder(tmp_path):
+    import cocogoat.tasks.task2_world as t2
+
+    cfg = t2.smoke_config(t2.Task2Config())
+    cfg.run_root, cfg.dataset, cfg.device, cfg.stage = str(tmp_path), "mmnist", "cpu", "vae"
+    t2.run(cfg)  # Task 2's sub-pixel decoder
+    (latest,) = tmp_path.rglob("ckpt/latest.pt")
+    vae_dir = latest.parent.parent
+    (vae_dir / "DONE").unlink()  # as if the stage had been interrupted
+    cfg.vae.up = "resize"
+    t2.run(cfg)
+    assert list((vae_dir / "ckpt").glob("incompatible_*.pt"))
+    assert torch.load(vae_dir / "vae.pt", weights_only=False)["vae_config"]["up"] == "resize"
+    assert (vae_dir / "DONE").exists()
 
 
 def test_cached_rollout_matches_the_full_recompute_with_fewer_flops():

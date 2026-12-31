@@ -49,6 +49,7 @@ from cocogoat.tasks.common import (
     USER_DATA,
     StepProfiler,
     apply_overrides,
+    load_compatible,
     make_feature_fn,
     parse_override,
     rotate_old_error,
@@ -290,11 +291,9 @@ def train_vae(cfg: Task2Config, train: ClipBank, test: ClipBank, device: torch.d
         trainer = AdversarialTrainer([slot], device, amp=cfg.amp, reg_every=4)
         step, elapsed = 0, 0.0
         st = rd.load_checkpoint()
-        if st is not None:
-            vae.load_state_dict(st["vae"])
-            D.load_state_dict(st["D"])
-            opt.load_state_dict(st["opt"])
-            opt_D.load_state_dict(st["opt_D"])
+        # A checkpoint from another architecture (e.g. VAEConfig.up or vae_crop changed mid-stage) is archived and
+        # the stage starts over, instead of failing on the state_dict.
+        if load_compatible(rd, {"vae": vae, "D": D, "opt": opt, "opt_D": opt_D}, st):
             step, elapsed = st["step"], st["elapsed"]
             set_rng_state(st["rng"])
             rd.print(f"resumed VAE at step {step}")

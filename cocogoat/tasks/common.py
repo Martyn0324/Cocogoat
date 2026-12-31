@@ -197,20 +197,34 @@ def resume_or_skip(rd, requested_hours: float, force: bool = False) -> bool:
     return True
 
 
+def _fits(module, saved: dict) -> bool:
+    """True if a module's state_dict has exactly the saved keys and tensor shapes (optimizers: checked on load)."""
+    if not isinstance(module, torch.nn.Module):
+        return True
+    own = module.state_dict()
+    return set(own) == set(saved) and all(own[k].shape == getattr(saved[k], "shape", own[k].shape) for k in own)
+
+
 def load_compatible(rd, modules: dict, state: dict | None) -> bool:
     """Load state_dicts; if shapes/keys no longer match the current architecture, archive the
-    checkpoint and return False (caller starts fresh)."""
+    checkpoint and return False (caller starts fresh).
+
+    The modules are checked before anything is loaded: a strict load_state_dict copies the matching tensors before
+    it raises on the rest, which would leave a fresh start half-loaded (e.g. an old encoder with a new decoder)."""
     if state is None:
         return False
+    reason = "keys or shapes differ"
     try:
-        for name, module in modules.items():
-            module.load_state_dict(state[name])
-        return True
-    except (RuntimeError, KeyError) as exc:
-        stamp = time.strftime("%Y%m%d_%H%M%S")
-        src = rd.path / "ckpt" / "latest.pt"
-        if src.exists():
-            src.rename(rd.path / "ckpt" / f"incompatible_{stamp}.pt")
-        rd.print(f"checkpoint does not match the current architecture ({type(exc).__name__}); "
-                 f"archived as ckpt/incompatible_{stamp}.pt and starting fresh")
-        return False
+        if all(name in state and _fits(module, state[name]) for name, module in modules.items()):
+            for name, module in modules.items():
+                module.load_state_dict(state[name])
+            return True
+    except (RuntimeError, KeyError, ValueError) as exc:  # e.g. an optimizer whose groups changed
+        reason = type(exc).__name__
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    src = rd.path / "ckpt" / "latest.pt"
+    if src.exists():
+        src.rename(rd.path / "ckpt" / f"incompatible_{stamp}.pt")
+    rd.print(f"checkpoint does not match the current architecture ({reason}); "
+             f"archived as ckpt/incompatible_{stamp}.pt and starting fresh")
+    return False

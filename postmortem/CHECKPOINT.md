@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~10:45 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~11:05 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -70,14 +70,12 @@ After a worker restart (all background jobs die), run `cd $S && setsid nohup ./r
 running in the priority order of $S/cpu_prio.txt; one-off python processes take a slot first).
 - t3/L_hold (lgan_bench, gamma held 2/1) and t3/L_def (gamma 2->0.2, 1->0.1), 4000 steps, on
   t3/V0_s2000_vae.pt. Compare: `python bench/lshow.py "$S/t3/L_*/log.jsonl"`. ~5 s/step on a shared core.
-- t3/V_resize (vae_bench --up resize, same args/seed as t3/V0; the args differ only in `up`). vres_watch.sh
-  snapshots steps 1000/2000 into t3/V_resize_s1000 / _s2000, runs seam_check (log $S/vres_orch.log), then kills
-  the run. Baseline V0 (subpixel): step 1000 psnr 20.43 lpips 0.187 fd 463, seams c4 [0.997, 1.327]; step 2000
-  psnr 22.03 lpips 0.126 fd 209, seams c4 [1.141, 1.308]. V_resize step 1000: psnr 21.62 lpips 0.142 fd 238,
-  seams c4 [1.01, 0.905] (second number = row seams). If step 2000 confirms: set up="resize" in the TASK-LEVEL
-  VAE configs of fresh runs (Task 3's VAE stage, Task 5 `_vae_stage()`), NOT the VAEConfig default: Colab
-  checkpoints predate the field (712b8fb), so load_vae would rebuild them with the wrong up-sampler
-  (test_world.py pins the default for that reason).
+- t3/V_resize: DONE (stopped at step 2000): psnr 23.04 lpips 0.104 fd 134 (floor 123), seams c4 [0.98, 0.901]
+  vs V0 at 2000: 22.03, 0.126, 209, [1.141, 1.308]. Decision made and implemented (commit after 2e1bc7f):
+  up="resize" in Task 3 `_vae_stage_defaults()` and Task 5 `_vae_stage()` and their smoke configs; VAEConfig
+  default stays "subpixel". Same commit: load_compatible checks keys/shapes before loading (no half-loaded fresh
+  starts), train_vae resumes through it (a mismatched VAE checkpoint is archived instead of crashing), and a Task
+  3 end-to-end smoke test (synthetic array).
 - pan/A65: DONE (result in the report, Task 2, and evidence.md).
 - t1/C_ctrl (gan_bench --classes 100, 4000 steps; resumed at 3000, running since ~09:45, step 3361 at 09:54);
   t1_chain.sh starts t1/C_trans (--transition 0.1 0.3) when C_ctrl ends. Compare: `python bench/show.py
@@ -88,6 +86,11 @@ running in the priority order of $S/cpu_prio.txt; one-off python processes take 
   V0 step 1000, crop 8000 vs V0 2000 (V0 numbers above). If crops match or beat V0, set `vae_crop` for Task 5
   (128) and say so in the report (Task 5 review, "Image quality" item 2); if not, say that.
 Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 1000, t5ctx (4 runs).
+
+## Noted, not acted on
+- data/images.py load_array_images caches `<stem>_u8.npy` by file name only (local and Drive caches): a dataset
+  replaced under the same name would be served stale. Not linked to any observed failure; a cheap guard would
+  compare the source's shape or mtime.
 
 ## Next steps
 1. When results land, fill the "running" items in postmortem.md: Task 2 pan proxy (abs vs win at c42 in the

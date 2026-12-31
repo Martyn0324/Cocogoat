@@ -26,9 +26,9 @@ the CPU benches that produced the new measurements are in `bench/`.
 | 1. GAN 64 px | Best FID 40.3 (50k) at 8.8k steps; final FID 169 | Within-class mode collapse after ~9k steps | Open: the critic's verdicts turned to noise (pair spread ~7 at zero gap) from ~8.5k steps; the precision and blind-spot mechanisms below are the candidates | fp32 critic head + level/spread logging (done); best checkpoint exported (done); see Task 1 | No collapse if the precision mechanism caused it; otherwise the new logs name the cause. The best checkpoint (FID ~40) is kept either way |
 | 2. VAE + world model | t+1 latent MSE 0.028-0.039, worse than copy-last-frame (0.020) | Predictions worse than not moving | Established: every evaluation prediction used an untrained temporal position. Also memorisation (19M params, 5,130 frames) | Window = trained positions only; validation-chosen checkpoint; dropout option (done, tested) | t+1 error without the position penalty (-3% to -7% on the proxy, least where the model memorises) and at the validation minimum (-9% vs the final model on the proxy); long rollouts gain from the window only once the model stops memorising. In a Shelter-like proxy (copy is strong, no memorisation) the same trained model beats copy by 32% at t+1 with the window and loses to it at the Colab positions |
 | 2.1 Long-term memory | No measurable difference | Comparison had no confidence intervals | Same memorisation as Task 2 (rotary time positions, so not the position bug) | Paired bootstrap CIs; validation-chosen checkpoints (done) | A meaningful A/B once the base model beats copy |
-| 3. Latent GAN | FID 64.8 vs reals, 27.2 vs decoded reals; stalled from 11.8k steps | Image critic diverged; decoder floor high | Established: image critic diverged once its R1/R2 weight decayed (gamma 2 -> 0.2). Likely: the VAE decoder (rFID 33) caps FID vs reals | gamma held (done, 0d0b7af); longer VAE budget | Training keeps improving after 12k steps; FID vs decoded reals below 27; FID vs reals limited by the VAE until its decoder improves |
+| 3. Latent GAN | FID 64.8 vs reals, 27.2 vs decoded reals; stalled from 11.8k steps | Image critic diverged; decoder floor high | Established: image critic diverged once its R1/R2 weight decayed (gamma 2 -> 0.2). Likely: the VAE decoder (rFID 33) caps FID vs reals | gamma held (done, 0d0b7af); longer VAE budget; resize decoder in the VAE (done, tested) | Training keeps improving after 12k steps; FID vs decoded reals below 27; FID vs reals limited by the VAE until its decoder improves |
 | 4. 1024 px GAN | FID_1024 11.4 (base 11.06, still falling) | Base still improving at the end; SR only +0.7 dB over bicubic | Established: base stage budget-limited. The SR's small PSNR gain is by design (L1 + LPIPS loss): LPIPS 0.304 -> 0.168 | More base hours (user's budget); no change to the gamma schedules. A Frechet distance in CLIP space as a check on Inception FID, which can fall without better faces (done, tested) | Lower FID along the observed curve (11.15 -> 11.06 over the last hour: slow gains); if the gain is real, `fd_clip_1024` falls too |
-| 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32). Also: the first frames of generated videos came from outputs training never reached | Gradient checkpointing (done, tested): 0.43 GB per clip with the KV cache; window fix (done); context loss (done, tested); KV-cached rollout + pre-encoded latents: ~2.4x fewer FLOPs per step, 9 GB less GPU memory (done, tested) | Trains at batch 32 (~14 GB of activations), up to ~2.4x more steps per hour. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling; row seams 1.34) |
+| 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32). Also: the first frames of generated videos came from outputs training never reached | Gradient checkpointing (done, tested): 0.43 GB per clip with the KV cache; window fix (done); context loss (done, tested); KV-cached rollout + pre-encoded latents: ~2.4x fewer FLOPs per step, 9 GB less GPU memory (done, tested); resize decoder in the VAE (done, tested) | Trains at batch 32 (~14 GB of activations), up to ~2.4x more steps per hour. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling); the resize decoder removes the row seams (1.34 on Colab; none on the bench) |
 
 ## Colab run plan (in this order; the budgets are yours)
 
@@ -38,14 +38,24 @@ the CPU benches that produced the new measurements are in `bench/`.
    scored on test).
 2. **Task 3.** New `RUN_DIR` (default now `runs/task3_v2`; the VAE changes the latent space, so the GAN must be
    retrained with it). Give the VAE stage the longest budget you can afford (it was still improving after 2 h),
-   then the GAN with the held gamma (default now). Keep the VAE's adversarial weight at 0.1.
+   then the GAN with the held gamma (default now). Keep the VAE's adversarial weight at 0.1. The VAE now
+   up-samples by resize-convolution: no seams on the bench and sharper at equal compute, at +13% FLOPs per step.
 3. **Task 5.** New `RUN_DIR` (the notebook's default is now `runs/task5_v2`): a finished VAE stage is never
    extended (raising VAE_HOURS on the old folder would reuse the 1.5 h VAE), and the world GAN must train on the
-   new VAE's latents. Set VAE_HOURS well above 1.5 (it reached 7.5k steps; Task 3's VAE needed 39.5k to lose its
-   seams and stop improving fast), then GAN_HOURS and SR_HOURS as before. The new folder repeats the data stage
+   new VAE's latents. Set VAE_HOURS well above 1.5 (it reached 7.5k steps; Task 3's VAE needed 39.5k to stop
+   improving fast), then GAN_HOURS and SR_HOURS as before. The VAE now up-samples by resize-convolution (no seams on
+   the bench; +17% FLOPs per step). The new folder repeats the data stage
    (~15-25 min of download and decoding). The SR validation now also scores decoder outputs (`lpips_sr_mapped`
    against `lpips_bicubic_mapped`). If the SR's gain over bicubic there is much smaller than on the degraded
    inputs (`lpips_sr` against `lpips_bicubic`), cell 8 runs the optional A/B of training the SR on them.
+   Optional, about a minute of extra time (estimated):
+   `OVERRIDE = '{"vae_stage": {"vae_profile_steps": 20}}'` writes GPU profiles of the VAE's steps without and
+   with the critic (`profile_critic_off.txt`, `profile_critic_on.txt` in the VAE folder), to explain why its
+   critic steps run slow (Task 5 review, "Image quality" item 2).
+   For steps 2 and 3: a VAE stage that you already started in the new folder with the old code no longer fits the
+   new decoder. It is archived (`vae/ckpt/incompatible_*.pt`) and the stage starts over; it no longer crashes.
+   To continue it with the old decoder instead, pass `{"vae_stage": {"vae": {"up": "subpixel"}}}` as the
+   override (Task 5: `OVERRIDE`; Task 3: add `--override '...'` to the training command).
 4. **Task 1.** New `RUN_DIR` (default now `runs/task1_v3`: on `task1_v2` the finished run would be skipped, or
    with a larger budget continue from the collapsed weights), same settings. The run now logs the critic's logit
    level and pair spread (`logit_mean`, `pair_std`). If it collapses again, a drifting level points at precision
@@ -216,10 +226,14 @@ noise only: one training run per arm).
    VAE accounts for a large share of the gap. Levers, in order of evidence: (a) a longer VAE budget (its training
    LPIPS was still falling with the learning rate at its floor); (b) a wider decoder with the same latent space
    (`VAEConfig.decoder_channels`; Zhu et al., arXiv 2306.04632); (c) the adversarial weight: 0.5 was not better
-   than 0.1 on the bench (step 2,000: LPIPS 0.214 vs 0.199, PSNR 19.0 vs 19.7, FD 534 vs 564), so it stays at 0.1.
+   than 0.1 on the bench (step 2,000: LPIPS 0.214 vs 0.199, PSNR 19.0 vs 19.7, FD 534 vs 564), so it stays at 0.1;
+   (d) the resize up-sampler, now Task 3's setting (*done*, tested). On the 64 px bench it was sharper at equal
+   steps: LPIPS 0.104 vs 0.126, FD 134 vs 209 at step 2000 (Task 5 root cause 4). The bench VAE is f4 and Task 3's
+   is f8: the transfer is untested.
 
 **Expected result.** With the held gamma, the run should keep improving after 12k steps instead of stalling
-(FID vs decoded reals below its 27.1). FID vs reals stays limited by the decoder until the VAE improves.
+(FID vs decoded reals below its 27.1). FID vs reals stays limited by the decoder; the resize decoder and a longer
+VAE budget should lower that floor (the VAE's rFID, 33.3 on Colab). By how much is not measured at Task 3's scale.
 
 ## Task 4: 1024 px GAN (base 256 px + super-resolution)
 
@@ -291,13 +305,33 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
 3. *Undertrained VAE* (established): at 256 px it ran 1.3-1.8 it/s and got 7,500 steps in 1.5 h, against 39.5k
    steps for Task 3's VAE (same architecture, 64 px); training LPIPS was still falling ~0.01 per 500 steps at the
    end with the learning rate at its floor.
-4. *Seams* (likely an early-training artifact): the up-sampling shortcut (channel repeat, then pixel shuffle)
-   treats rows and columns differently when it halves the channels. Bench VAEs show strong seams early in
-   training, in either direction (rows 1.33x at step 1000 in the current run, matching Task 5's 1.34x), while
-   Task 3's VAE ends nearly clean (1.05/1.07) after 39.5k steps. On the bench the row seams did not fade from step
-   1000 to 2000 (1.33 -> 1.31; columns 1.00 -> 1.14). Candidate structural fix (implemented and unit-tested,
-   `VAEConfig.up = "resize"`): nearest-neighbour + 3x3 conv up-sampling, which has no sub-pixel weights (a constant
-   input gives a constant output). Its bench A/B against the current decoder (same settings and seed) is running.
+4. *Seams* (established on the bench: the up-sampler). The decoder up-samples with sub-pixel convolutions
+   (pixel shuffle), whose weights differ for each output position within a cell. Bench VAEs show strong seams
+   early in training, in either direction (rows 1.33x at step 1000, matching Task 5's 1.34x). They did not fade
+   from step 1000 to 2000 (rows 1.33 -> 1.31; columns 1.00 -> 1.14). Task 3's VAE lost them only after 39.5k
+   steps (1.05/1.07).
+   - Fixed: `VAEConfig.up = "resize"`, nearest-neighbour + 3x3 conv up-sampling, which has no sub-pixel weights
+     (a constant input gives a constant output; unit-tested).
+   - Bench A/B (64 px VAE, same settings and seed, one run each). At step 2000 the resize decoder has no seams:
+     columns 0.98 and rows 0.90, against 1.14 and 1.31 (real frames 1.00 and 1.00). It also reconstructs
+     better at equal steps: PSNR 23.04 vs 22.03 dB, LPIPS 0.104 vs 0.126, FD 134 vs 209 (noise floor 123). Step
+     1000 agrees.
+   - At equal compute it still leads: its step costs ~8% more at that scale, and a linear projection of the old
+     decoder to step 2160 gives 22.3 dB, 0.116, FD 168.
+   - Tasks 3 and 5 now train their VAEs with it; tested, smoke runs included. `VAEConfig`'s default stays
+     "subpixel", so checkpoints saved before the option load as they were trained.
+   - Cost: +17% FLOPs per Task 5 VAE step, +13% for Task 3's (critic on); GPU time not measured.
+   - Not tested: the bench VAE is f4, while Tasks 3 and 5 use f8 VAEs. The mechanism acts at every x2 stage, so
+     I expect it to carry over. A sub-pixel convolution has its own weights for each output position, unequal
+     from random initialisation on (Aitken et al., arXiv 1707.02937). Resize-convolution has none (Odena et al.,
+     Distill 2016). The old decoder's weight-free shortcut also fills each cell's top and bottom rows from
+     different channels, which fits seams that are mostly row seams.
+   - Open: across cell rows the resize decoder's output is ~10% smoother than inside cells. That is a much
+     weaker pattern than the old +31%, in the less visible direction. A candidate, not tested: the encoder's
+     shortcut, which averages each 2x2 cell's top and bottom rows into separate channels when it doubles the
+     channels.
+   - An untested alternative at the old cost: ICNR initialisation of the sub-pixel weights (Aitken et al.). It
+     would not change the shortcut, which has no weights.
 
 5. *The first frames of every generated video came from outputs that training never reached* (established;
    small measured effect). Training rollouts start from 4 real frames, so the losses reach outputs 3..6 only;
@@ -351,7 +385,8 @@ an end-to-end smoke test (fake clips, 33 s on CPU).
 **Expected result.** The world-GAN stage trains at batch 32 (~14 GB of activations; the frame bank drops from
 13.4 GB to 4.5 GB) with up to ~2.4x more steps per hour than without the cache and the latent bank (a FLOP count:
 the wall-clock gain on the GPU will be smaller wherever kernels are memory-bound). The VAE needs several times its
-1.5 h at 256 px; the seams fade with training (Task 3's VAE) or with the resize up-sampler if its A/B confirms it.
+1.5 h at 256 px. With the resize up-sampler the seams should be gone from the start, and the VAE should be sharper
+at equal steps (bench: FD 134 vs 209 at step 2000).
 
 ## Task 5 review: bottlenecks, image quality and control
 
@@ -405,7 +440,8 @@ own backward pass, which any trainer pays. Remaining levers, in order of size:
 **Image quality: the cap is the VAE decoder.** Every generated frame is a decoded latent, so nothing downstream can
 look better than the VAE's reconstructions: rFID 51 at 256 px, blur, and seams at latent-cell rows. The VAE got
 7.5k steps (1.5 h); Task 3's needed 39.5k to lose its seams.
-1. Longer VAE budget (run plan step 3). Seams: `VAEConfig.up = "resize"` if its A/B confirms it (running).
+1. Longer VAE budget (run plan step 3). Seams: the resize up-sampler, now the Task 3 and Task 5 setting (bench:
+   no seams, and sharper at equal steps and at equal compute; Task 5 root cause 4).
 2. Train the VAE on 128 px random crops of the 256 px frames: ~4x cheaper steps, so ~4x more steps per hour.
    *Measured* (`bench/vae_cost.py`, per 256 px image and step, critic on, with the adaptive-weight fix below):
    425 GFLOPs, of which the VAE's own forward and backward is 55%, LPIPS-VGG 28%, the EQ term 8% and the critic
@@ -499,6 +535,10 @@ motion's conditioning together: expression, colours, strokes and background cann
 - Optional asymmetric VAE (`VAEConfig.decoder_channels/decoder_blocks`): a wider decoder with the same latent
   space, as in Zhu et al., "Designing a Better Asymmetric VQGAN for StableDiffusion" (arXiv 2306.04632), where a
   heavier decoder gives more detailed recovery while the encoder is kept.
+- Resuming (all stages): a checkpoint from another architecture is archived and the stage starts over, with
+  every module checked before anything is loaded. Before, `load_compatible` could leave a "fresh" start
+  half-loaded: a strict `load_state_dict` copies the matching tensors before it raises (tested). The VAE stage
+  now uses it too; it used to crash on such a checkpoint (tested).
 - VAE stage (`train_vae`, shared by Tasks 2, 3 and 5): the adaptive weight no longer repeats the backward
   passes through LPIPS-VGG and the critic (`vae_backward`; tested: the same weight and gradients). Steps with
   the critic on cost 425 instead of 469 GFLOPs per 256 px image (Task 5 review, "Image quality" item 2).
