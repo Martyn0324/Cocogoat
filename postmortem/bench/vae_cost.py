@@ -25,6 +25,7 @@ from torch.utils.flop_counter import conv_flop_count, flop_registry
 from cocogoat.losses.perceptual import PerceptualLoss
 from cocogoat.models.gan2d import Discriminator
 from cocogoat.models.vae import VAE
+from cocogoat.tasks.task3_latent_gan import _vae_stage_defaults
 from cocogoat.tasks.task5_world_gan import _vae_stage
 from cocogoat.losses import rpgan_g_loss
 from cocogoat.tasks.task1_gan64 import PixelCritic
@@ -66,11 +67,12 @@ def main() -> None:
     ap.add_argument("--batch", type=int, default=2)
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--res", type=int, default=256)
-    ap.add_argument("--up", default=None, help="VAEConfig.up (default: the Task 5 stage's)")
+    ap.add_argument("--up", default=None, help="VAEConfig.up (default: the stage's)")
+    ap.add_argument("--task", type=int, default=5, choices=(3, 5), help="whose VAE stage config (Task 3: 64 px)")
     args = ap.parse_args()
     torch.manual_seed(0)
     torch.set_num_threads(1)
-    cfg = _vae_stage()
+    cfg = _vae_stage() if args.task == 5 else _vae_stage_defaults()
     if args.up:
         cfg.vae.up = args.up
     cfg.resolution = args.res

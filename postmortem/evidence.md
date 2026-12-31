@@ -308,6 +308,14 @@ torch's formula gave 814.5 / 894.9 GFLOP and VAE shares of 77.6% / 70.6% (wrong)
     adversarial gradient from the combined one fails it.
   - `bench/vae_bench.py` still uses `adaptive_weight`: the running V0 / V_resize / V_crop32 arms must share
     their training code.
+  - Task 3's VAE stage at 64 px (`vae_cost.py --task 3 --res 64 --batch 4 --repeats 2`; its own critic):
+    - before the critic: 23.7 GFLOP per image;
+    - critic on as Colab ran it: 36.9 GFLOP (+56%). Parts: G adversarial pass 2.8, adaptive weight 3.5, critic
+      step 5.6 (x0.75) and with R1/R2 11.2 (x0.25);
+    - with vae_backward: 33.5 GFLOP (+41%, -9.2%);
+    - CPU 0.49 -> 0.82 -> 0.75 s per image.
+    - Colab ran 8.1 -> 4.1 it/s (+98% time) when the critic started: as at 256 px, the critic phase ran at about
+      half the efficiency of the rest of the step there.
 - Colab rates (Task 5 log): 1.83 it/s before the critic, 1.27 it/s after, at batch 32: 12.4 TFLOP per step x
   1.83 = ~23 TFLOP/s of matmul/conv work before; 15.0 TFLOP x 1.27 = ~19 TFLOP/s after. The critic phase added
   ~22% of the FLOPs (first counted as ~10%: see the correction) and ~44% of the time.

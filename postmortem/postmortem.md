@@ -199,7 +199,9 @@ noise only: one training run per arm).
   single optimiser steps moved its logits by ~100. The latent critic stayed healthy (gap rising smoothly to 2.5).
 - The image critic compares decoded reals with decoded fakes, so it cannot win by spotting VAE blur (checked).
 - VAE (9.78M params, batch 128): PSNR 25.5, LPIPS 0.096, rFID 33.3 at n = 2000. Its adversarial term starts at
-  35% of the budget and halves throughput (8.1 -> 4.1 it/s); 39.5k steps in 2 h; training LPIPS was still
+  35% of the budget and halves throughput (8.1 -> 4.1 it/s). In FLOPs that phase added 56% per step
+  (`bench/vae_cost.py --task 3`), of which the adaptive weight's repeated backward pass is now removed: +41%
+  (Task 5 review, "Image quality" item 2). 39.5k steps in 2 h; training LPIPS was still
   falling at the end (0.0995 at 20k -> 0.076 at 39.5k, learning rate at its floor). The adversarial weight is
   0.1 times the VQGAN adaptive weight (LDM's KL autoencoders use 0.5); its critic won throughout (d_loss 0.02).
   The KL term is ~3% of the loss and not a blur source.
