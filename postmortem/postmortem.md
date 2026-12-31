@@ -11,7 +11,11 @@ the CPU benches that produced the new measurements are in `bench/`.
   world model): they can falsify a mechanism or measure its size, but they cannot reproduce everything a
   multi-hour GPU run does. Where they could not, this report says so.
 - Rules kept: no pre-trained generative models, no distillation, no human evaluation, no checkpoint selection on
-  test data; pre-trained feature networks (Inception, CLIP, VGG/LPIPS, ResNet) only for metrics and labels.
+  test data. Pre-trained networks are non-generative only, used as follows:
+  - metrics: Inception, CLIP, LPIPS-VGG, and ResNet-18 features in the benches;
+  - labels and conditioning: CLIP embeddings;
+  - a training loss: LPIPS-VGG, in the VAE and SR stages;
+  - Task 4's projected critic: frozen DINOv2-S features (part of the project's design before this post-mortem).
 - Confidence labels: **established** (measured or proven in code), **likely** (fits all evidence, not reproduced
   end-to-end), **open** (competing explanations, the next run's logs decide).
 
