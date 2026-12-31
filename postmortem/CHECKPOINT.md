@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~19:05 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~19:35 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -196,13 +196,20 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   incl. two evaluations; 0.017 it/s vs ~0.45), so its wall-clock schedules advanced ~0.3 h with almost no steps.
   Its numbers up to step 889 (eval at 18:34, step reached before 18:31) are clean; later ones are not a fair
   reference. Lesson: no extra CPU job while a multi-thread arm runs.
-- t5r_ab/{ctrl,cap}/run: the A/B, replacing the planned 3-thread cap arm (decided ~19:00 UTC, before any cap
-  result): the rehearsal's world-GAN stage on copies of its VAE, ctrl (no override) and cap
-  (--override '{"wm_adv_cap": 1.0}'; reference = mse_weight x rollout MSE, commit 47994ac), side by side at 2
-  threads each, same seed and contention. $S/t5r_ab_watch.sh (idempotent; relaunch.sh restarts it) waits for
-  $S/t5r/run/worldgan/DONE, runs the full pytest suite on 3 threads ($S/t5r_ab/pytest.txt, exit code in
-  pytest.rc), waits for L_lat's step 4000, then starts both arms (logs $S/t5r_ab/{ctrl,cap}.txt, metrics
-  $S/t5r_ab/*/run/worldgan/metrics.jsonl; watch.log). Pass criteria for cap, fixed at ~18:36 UTC (reference
+- t5r/run STOPPED at 19:30 UTC (step ~1500 of 2.5 h; marker $S/t5r/STOPPED, which relaunch.sh honours): its
+  numbers after step 889 are perturbed and the A/B's ctrl arm replaces it. Its last evaluations (steps 1055 /
+  1465): wm t1 0.410 / 0.349, t4 1.598 / 1.720, t8 1.718 / 1.725 vs copy 0.379 / 1.278 / 1.636; PSNR t8 20.0 /
+  18.7 (21.7 at step 698); image FD 602 / 582 (505 at step 698).
+- t5r_ab/{ctrl,cap}/run: the A/B. Design changed at 19:30 UTC, before any A/B result, to start it now and free
+  cores for the user's new bench requests: the rehearsal's world-GAN stage on copies of its VAE, side by side at
+  1 thread each (was 2+2 after L_lat), --gan_hours 3.5 (was 2.5; the clock pauses during evaluation), evaluation
+  and samples every 30 min in both arms (--override eval_minutes/sample_minutes 30); cap adds "wm_adv_cap": 1.0
+  (reference = mse_weight x rollout MSE, commit 47994ac). Same seed, same contention. Started 19:30, expected
+  end ~00:00-00:30 UTC. Note: the cap arm's two extra autograd.grad calls make its steps slower, so at equal
+  training time it sees fewer steps (a real cost on Colab too, size unmeasured on GPU). $S/t5r_ab_watch.sh only
+  (re)starts the arms (idempotent; relaunch.sh runs it). Logs $S/t5r_ab/{ctrl,cap}.txt, metrics
+  $S/t5r_ab/*/run/worldgan/metrics.jsonl. Full pytest started 19:31 on 1 thread ($S/t5r_ab/pytest.txt, .rc).
+  Pass criteria for cap, fixed at ~18:36 UTC (reference
   now ctrl instead of the 3-thread run): (a) the rehearsal's criteria (1), (3), (4), (5); (b) final eval:
   wm_latent_mse below copy_latent_mse at every horizon step 1..8, and below ctrl's at steps 1 and 8; (c)
   wm_frame_kid_t8 no worse than ctrl's final value by more than 10%; (d) image_fid_256 no worse than ctrl's
