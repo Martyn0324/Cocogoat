@@ -100,7 +100,7 @@ display(Markdown(open('/content/drive/MyDrive/Cocogoat/runs/probe/report.md').re
         "R3GAN objective (RpGAN + R1 + R2) with normalization-free depthwise-separable blocks and self-attention, "
         "trained on your Genshin fan-art set (`Complete_dataset.npy`, 45,935 images) with CLIP k-means pseudo-classes "
         "(cluster-conditioned GAN) against mode collapse. Budget: ~3.5 h of training + ~10 min data prep + final eval. "
-        "Outputs: `MyDrive/Cocogoat/runs/task1/`.",
+        "Outputs: the settings cell's `RUN_DIR` (default `MyDrive/Cocogoat/runs/task1_v3/`).",
         [
             """# 4) GPU smoke test (tiny model, ~10 steps, always from scratch). The first run also converts the 11 GB
 #    float64 file into a 1.4 GB uint8 cache (MyDrive/Cocogoat/cache) - a few minutes, reused by every later run.
@@ -238,7 +238,8 @@ for ds in ['mmnist', 'shelter']:
         "entirely in latent space (noise with the latent's shape -> displacement z' = z + G(z, class)), decoded by "
         "the frozen decoder and judged by two critics: an image critic on decoded fakes vs *decoded reals* and a "
         "latent critic on z' vs posterior samples (keeps z' on the decoder's manifold). Same CLIP pseudo-classes and "
-        "metrics as Task 1, so the two are directly comparable. Budget: ~4 h. Outputs: `MyDrive/Cocogoat/runs/task3/`.",
+        "metrics as Task 1, so the two are directly comparable. Budget: ~4 h. Outputs: the settings cell's `RUN_DIR` (default "
+        "`MyDrive/Cocogoat/runs/task3_v2/`).",
         [
             """# 4) GPU smoke test (tiny models, a few steps, always from scratch)
 !python -m cocogoat.tasks.task3_latent_gan --smoke --dataset genshin --run_dir /content/drive/MyDrive/Cocogoat/runs/task3_smoke --force""",
@@ -300,7 +301,7 @@ display(Image(f'{run}/sr/samples/sr_final.png'))""",
         "latent image generator + an adversarial world model trained jointly (5.5 h) with three critics (latent "
         "frame, decoded frame, temporal window), then a x4 SR GAN on native 1024 crops (2 h). One system, two "
         "modes: world model OFF -> 1024 px images, ON -> 1024 px videos (mp4 + GIF). Text prompts work through CLIP. "
-        "Outputs: `MyDrive/Cocogoat/runs/task5/`.",
+        "Outputs: the settings cell's `RUN_DIR` (default `MyDrive/Cocogoat/runs/task5_v2/`).",
         [
             """# 4) GPU smoke test (tiny models on synthetic clips, always from scratch)
 !python -m cocogoat.tasks.task5_world_gan --smoke --run_dir /content/drive/MyDrive/Cocogoat/runs/task5_smoke --force""",
