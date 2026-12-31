@@ -44,6 +44,8 @@ def main():
     ap.add_argument("--n_test", type=int, default=2000)
     ap.add_argument("--channels", default="32,64,128,128")
     ap.add_argument("--blocks", default="1,1,1,1")
+    ap.add_argument("--dec_channels", default="", help="decoder widths per level (asymmetric VAE); default = mirror")
+    ap.add_argument("--dec_blocks", default="", help="decoder depths per level; default = mirror")
     ap.add_argument("--latent", type=int, default=16)
     ap.add_argument("--expansion", type=float, default=2.0)
     ap.add_argument("--kernel", type=int, default=7)
@@ -90,8 +92,10 @@ def main():
 
     chans = tuple(int(c) for c in args.channels.split(","))
     blocks = tuple(int(b) for b in args.blocks.split(","))
+    tup = lambda s_: tuple(int(c) for c in s_.split(",")) if s_ else None  # noqa: E731
     vcfg = VAEConfig(latent_channels=args.latent, channels=chans, blocks=blocks, mid_blocks=1, attn=bool(args.attn),
-                     heads=4, expansion=args.expansion, kernel=args.kernel)
+                     heads=4, expansion=args.expansion, kernel=args.kernel,
+                     decoder_channels=tup(args.dec_channels), decoder_blocks=tup(args.dec_blocks))
     vae = VAE(vcfg)
     dch = {args.res >> i: min(32 << i, 128) for i in range(5) if (args.res >> i) >= 4}
     D = Discriminator(DiscriminatorConfig(resolution=args.res, channels=dch, blocks=1, attn_res=(),

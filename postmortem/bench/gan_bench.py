@@ -109,15 +109,42 @@ class TGenerator(Generator):
 
 
 class TDiscriminator(Discriminator):
-    """Projection discriminator with the class term scaled by proj_scale (0 = unconditional)."""
+    """Projection discriminator with the class term scaled by proj_scale (0 = unconditional).
+
+    two_branch (Shahbazi et al. 2022, Eq. 3): the unconditional score psi(phi) and the class score <e(c), phi>
+    are returned as two columns and get separate losses, L = L_uc + lambda * L_c (see weighted_losses), instead of
+    one summed logit."""
     proj_scale = 1.0
+    two_branch = False
 
     def forward(self, x, c=None):
         phi = self.features(x)
         logit = self.out(phi).squeeze(1)
         if self.cmap.enabled and c is not None:
-            logit = logit + self.proj_scale * (phi * self.cmap(c)).sum(dim=1) / math.sqrt(self.feat_dim)
+            proj = (phi * self.cmap(c)).sum(dim=1) / math.sqrt(self.feat_dim)
+            if self.two_branch:
+                return torch.stack([logit, proj], dim=1)
+            logit = logit + self.proj_scale * proj
         return logit
+
+
+def weighted_losses(D):
+    """Patch the trainer's RpGAN losses and R1/R2 for a two-branch critic: L_uc + lambda * L_c (lambda read from
+    D.proj_scale at call time); the gradient penalty is taken on psi + lambda * class score."""
+    import torch.nn.functional as F_
+    import cocogoat.train.adversarial as adv
+    gp = adv.gradient_penalty
+
+    def two(fn):
+        def loss(lr_, lf_):
+            if lr_.dim() == 1:
+                return fn(lr_, lf_)
+            return fn(lr_[:, 0], lf_[:, 0]) + D.proj_scale * fn(lr_[:, 1], lf_[:, 1])
+        return loss
+
+    adv.rpgan_d_loss = two(lambda r, f: F_.softplus(f.float() - r.float()).mean())
+    adv.rpgan_g_loss = two(lambda r, f: F_.softplus(r.float() - f.float()).mean())
+    adv.gradient_penalty = lambda lg, inp: gp(lg if lg.dim() == 1 else lg[:, 0] + D.proj_scale * lg[:, 1], inp)
 
 
 @torch.no_grad()
@@ -186,6 +213,9 @@ def main():
     ap.add_argument("--transition", type=float, nargs=2, default=None,
                     help="transitional conditioning (Shahbazi et al. 2022): class input of G and projection term of D "
                          "scaled by lambda ramping 0->1 between these fractions of training")
+    ap.add_argument("--transition_mode", default="paper", choices=("paper", "sum"),
+                    help="paper: separate unconditional and class losses, L_uc + lambda L_c (their Eq. 3); "
+                         "sum: one projection logit psi + lambda <e, phi>")
     args = ap.parse_args()
 
     torch.set_num_threads(args.threads)
@@ -228,6 +258,9 @@ def main():
     G_ema = EMA(G)
     opt_G = make_adam(G.parameters(), args.lr[0], args.beta2[0])
     opt_D = make_adam(D.parameters(), args.lr[0], args.beta2[0])
+    if args.transition and args.transition_mode == "paper" and K:
+        D.two_branch = True
+        weighted_losses(D)
     critic = PixelCritic(D, args.aug_policy, args.aug_p[0])
     slot = CriticSlot("img", critic, opt_D, gamma=args.gamma[0], r2=bool(args.r2))
     trainer = AdversarialTrainer([slot], torch.device("cpu"), amp=False, reg_every=args.reg_every)
@@ -319,6 +352,10 @@ def main():
         return
     for step in range(start, args.steps + 1):
         progress = step / args.steps
+        if args.transition:
+            ts, te = args.transition
+            lam = min(max((progress - ts) / max(te - ts, 1e-8), 0.0), 1.0)
+            G.cond_scale = G_ema.model.cond_scale = D.proj_scale = lam
         lr = cosine_interp(*args.lr, progress)
         beta2 = cosine_interp(*args.beta2, progress)
         slot.gamma = log_cosine_interp(*args.gamma, progress)
@@ -357,10 +394,6 @@ def main():
         opt_G.zero_grad(set_to_none=True)
         gl.backward()
         opt_G.step()
-        if args.transition:
-            ts, te = args.transition
-            lam = min(max((progress - ts) / max(te - ts, 1e-8), 0.0), 1.0)
-            G.cond_scale = G_ema.model.cond_scale = D.proj_scale = lam
         G_ema.update(G, ema_beta(args.batch, cosine_interp(*args.ema_kimg, progress), (step + 1) * args.batch))
         st = to_floats({**ds, **gs})
         hist.append({k: st[k] for k in ("img/d_loss", "img/g_loss", "img/gap", "img/pair_std", "img/logit_mean")})

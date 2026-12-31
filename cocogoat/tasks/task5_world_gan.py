@@ -293,7 +293,10 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
 
         cfg.G_img.latent_channels, cfg.G_img.latent_size = lc, ls
         cfg.wm.latent_channels, cfg.wm.latent_size = lc, ls
-        cfg.wm.max_frames = max(cfg.wm.max_frames, T)
+        # Training rollouts give the world model at most T - 1 frames (ctx real + roll - 1 generated), so only
+        # temporal positions 0..T-2 are ever trained. max_frames = T - 1 keeps long generations (generate():
+        # window of max_frames frames) on those positions instead of an untrained pos_t row.
+        cfg.wm.max_frames = T - 1
         cfg.D_lat.resolution, cfg.D_lat.in_channels = ls, lc
         cfg.D_T.resolution, cfg.D_T.in_channels = ls, lc * cfg.window
         cfg.D_img.resolution = cfg.low_res

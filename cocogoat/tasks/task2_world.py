@@ -33,6 +33,7 @@ from cocogoat.data.video import (
     load_mnist_digits,
     resize_frames_gpu,
     synthetic_digits,
+    validation_block,
 )
 from cocogoat.losses import rpgan_g_loss
 from cocogoat.metrics.video import psnr, ssim
@@ -80,8 +81,14 @@ class Task2Config:
     stage: str = "all"                      # vae | wm | all
     # moving mnist
     mmnist_train_seqs: int = 10000
+    mmnist_val_seqs: int = 256              # validation sequences, drawn from a held-back tenth of the train digits
     mmnist_test_seqs: int = 512
     mmnist_frames: int = 20
+    # validation (checkpoint selection; the test clips only report): video datasets hold out a block of about
+    # val_fraction of the frames from the end of the training range, aligned to scene cuts
+    val_fraction: float = 0.05
+    val_horizon: int = 16                   # frames generated from a clip_len-frame context
+    val_clips: int = 128
     # VAE
     vae: VAEConfig = field(default_factory=VAEConfig)
     vae_hours: float = 0.75
@@ -152,19 +159,43 @@ def smoke_config(cfg: Task2Config) -> Task2Config:
 # Data
 # --------------------------------------------------------------------------------------
 
-def load_banks(cfg: Task2Config, device: torch.device, rd: RunDir) -> tuple[ClipBank, ClipBank, dict]:
+def video_banks(frames: np.ndarray, val_fraction: float, device, test_fraction: float = 0.1
+                ) -> tuple[ClipBank, ClipBank | None, ClipBank, dict]:
+    """Frames of one video -> (train, validation, test) banks. Test = the last ``test_fraction`` of the frames;
+    validation = a block of about ``val_fraction`` cut from the end of the training range on scene cuts
+    (``validation_block``); None when ``val_fraction`` is 0."""
+    seg, train_mask, cuts = frames_to_segments(frames, test_fraction)
+    test_mask = ~train_mask
+    seg, val_mask = validation_block(seg, train_mask, cuts, val_fraction)
+    train_mask = train_mask & ~val_mask
+    info = {"frames": int(len(frames)), "cuts": int(len(cuts)), "train_frames": int(train_mask.sum()),
+            "val_frames": int(val_mask.sum()), "test_frames": int(test_mask.sum())}
+    val = ClipBank(frames[val_mask], seg[val_mask], device) if val_mask.any() else None
+    return (ClipBank(frames[train_mask], seg[train_mask], device), val,
+            ClipBank(frames[test_mask], seg[test_mask], device), info)
+
+
+def load_banks(cfg: Task2Config, device: torch.device, rd: RunDir
+               ) -> tuple[ClipBank, ClipBank | None, ClipBank, dict]:
+    """(train, validation, test) clip banks and a summary. Validation picks checkpoints; test only reports."""
     if cfg.dataset == "mmnist":
         cache = LOCAL_CACHE / "mnist"
         if cfg.smoke:
             digits_tr, digits_te = synthetic_digits(256, 0), synthetic_digits(64, 1)
         else:
             digits_tr, digits_te = load_mnist_digits(cache, True), load_mnist_digits(cache, False)
-        tr = colored_moving_mnist(digits_tr, cfg.mmnist_train_seqs, cfg.mmnist_frames, cfg.resolution, seed=0)
+        n_fit = int(len(digits_tr) * 0.9)  # the last tenth of the train digits is kept for validation sequences
+        tr = colored_moving_mnist(digits_tr[:n_fit], cfg.mmnist_train_seqs, cfg.mmnist_frames, cfg.resolution, seed=0)
         te_frames = max(cfg.mmnist_frames, cfg.eval_context + cfg.eval_horizon)  # long enough for evaluation
         te = colored_moving_mnist(digits_te, cfg.mmnist_test_seqs, te_frames, cfg.resolution, seed=1)
+        va = None
+        if cfg.mmnist_val_seqs > 0:
+            va_frames = max(cfg.mmnist_frames, cfg.clip_len + cfg.val_horizon)
+            va = colored_moving_mnist(digits_tr[n_fit:], cfg.mmnist_val_seqs, va_frames, cfg.resolution, seed=2)
         info = {"train_frames": int(tr.shape[0] * tr.shape[1]), "test_frames": int(te.shape[0] * te.shape[1]),
-                "train_seqs": int(tr.shape[0])}
-        return ClipBank.from_sequences(tr, device), ClipBank.from_sequences(te, device), info
+                "val_frames": int(va.shape[0] * va.shape[1]) if va is not None else 0, "train_seqs": int(tr.shape[0])}
+        return (ClipBank.from_sequences(tr, device), ClipBank.from_sequences(va, device) if va is not None else None,
+                ClipBank.from_sequences(te, device), info)
     path = Path(cfg.data_path)
     if not path.exists():
         raise FileNotFoundError(f"{path} not found")
@@ -182,13 +213,10 @@ def load_banks(cfg: Task2Config, device: torch.device, rd: RunDir) -> tuple[Clip
         for i in range(0, len(t), 2048):
             out.append(resize_frames_gpu(t[i:i + 2048].to(device), cfg.resolution).cpu())
         frames = torch.cat(out).permute(0, 2, 3, 1).numpy()
-    seg, train_mask, cuts = frames_to_segments(frames)
-    info = {"frames": int(len(frames)), "cuts": int(len(cuts)), "train_frames": int(train_mask.sum()),
-            "test_frames": int((~train_mask).sum())}
-    rd.print(f"scene cuts detected: {len(cuts)}; train {info['train_frames']} / test {info['test_frames']} frames")
-    train = ClipBank(frames[train_mask], seg[train_mask], device)
-    test = ClipBank(frames[~train_mask], seg[~train_mask], device)
-    return train, test, info
+    train, val, test, info = video_banks(frames, cfg.val_fraction, device)
+    rd.print(f"scene cuts detected: {info['cuts']}; train {info['train_frames']} / validation {info['val_frames']} / "
+             f"test {info['test_frames']} frames")
+    return train, val, test, info
 
 
 # --------------------------------------------------------------------------------------
@@ -378,37 +406,109 @@ def decode_latents(vae: VAE, z: torch.Tensor, amp: bool, device) -> torch.Tensor
     return x.float().clamp(-1, 1).view(b, t, *x.shape[1:])
 
 
-def fit_eval_length(cfg: Task2Config, test: ClipBank, rd: RunDir, min_clips: int = 16) -> None:
-    """Shorten eval_context + eval_horizon when the held-out shots are shorter than that.
+def fit_lengths(bank: ClipBank, context: int, horizon: int, stride: int, want: int) -> tuple[int, int]:
+    """(context, horizon) shortened until at least ``want`` cut-free clips of that length exist in ``bank``.
 
-    Evaluation needs ground-truth frames for every generated frame, so a clip may not cross a scene
-    cut. If too few cut-free held-out clips of the requested length exist, the longest length with at
-    least ``min_clips`` clips (or the longest possible) is used, split between context and horizon in
-    the requested proportion.
+    Every generated frame needs a ground-truth frame, so a clip may not cross a scene cut. If too few clips of
+    the requested length exist, the longest length with at least ``want`` clips (or the longest possible) is
+    used, split between context and horizon in the requested proportion. Unchanged when enough clips fit.
     """
-    c, h = cfg.eval_context, cfg.eval_horizon
-    want = min(cfg.eval_clips, min_clips)
-    n = lambda length: len(test.valid_starts(length, cfg.clip_stride))  # noqa: E731
+    c, h = context, horizon
+    n = lambda length: len(bank.valid_starts(length, stride))  # noqa: E731
     if n(c + h) >= want:
-        return
+        return c, h
     lengths = [L for L in range(c + h - 1, 1, -1) if n(L) > 0]
     if not lengths:
-        raise ValueError("no held-out clip has even 2 frames without a scene cut")
+        raise ValueError("no clip has even 2 frames without a scene cut")
     good = [L for L in lengths if n(L) >= want]
     L = good[0] if good else lengths[0]
     if n(c + h) > 0 and L < c + h and not good:
-        return  # some clips of the requested length exist and no shorter length helps
+        return c, h  # some clips of the requested length exist and no shorter length helps
     new_c = min(c, max(1, round(L * c / (c + h))))
     new_h = L - new_c
     if new_h < 1:
         new_c, new_h = L - 1, 1
-    rd.print(f"WARNING: only {n(c + h)} held-out clips have {c + h} frames without a scene cut; evaluating with "
-             f"eval_context {new_c} + eval_horizon {new_h} ({n(L)} clips) instead of {c} + {h}")
-    cfg.eval_context, cfg.eval_horizon = new_c, new_h
+    return new_c, new_h
 
 
-def train_world_model(cfg: Task2Config, vae_path: Path, train: ClipBank, test: ClipBank, device: torch.device,
-                      run_dir: Path) -> dict:
+def fit_eval_length(cfg: Task2Config, test: ClipBank, rd: RunDir, min_clips: int = 16) -> None:
+    """Shorten eval_context + eval_horizon when the held-out shots are shorter than that (``fit_lengths``)."""
+    c, h = cfg.eval_context, cfg.eval_horizon
+    try:
+        new_c, new_h = fit_lengths(test, c, h, cfg.clip_stride, min(cfg.eval_clips, min_clips))
+    except ValueError:
+        raise ValueError("no held-out clip has even 2 frames without a scene cut") from None
+    if (new_c, new_h) != (c, h):
+        n = len(test.valid_starts(c + h, cfg.clip_stride))
+        m = len(test.valid_starts(new_c + new_h, cfg.clip_stride))
+        rd.print(f"WARNING: only {n} held-out clips have {c + h} frames without a scene cut; evaluating with "
+                 f"eval_context {new_c} + eval_horizon {new_h} ({m} clips) instead of {c} + {h}")
+        cfg.eval_context, cfg.eval_horizon = new_c, new_h
+
+
+@torch.no_grad()
+def validation_score(cfg: Task2Config, vae: VAE, wm, clips: torch.Tensor, context: int, device) -> float:
+    """Checkpoint-selection score (lower is better): mean latent MSE of rollouts on the validation clips.
+
+    ``clips`` (N, context + horizon, 3, H, W); the world model gets ``context`` real frames and generates the rest.
+    """
+    errs = []
+    nb = max(1, min(cfg.eval_batch, 1024 // clips.shape[1]))
+    for i in range(0, clips.shape[0], nb):
+        z = encode_clips(vae, clips[i:i + nb], cfg.amp, device)
+        with autocast(device, cfg.amp):
+            pred = wm.rollout(z[:, :context], z.shape[1] - context).float()
+        errs.append((pred - z[:, context:]).square().mean(dim=(1, 2, 3, 4)))
+    return float(torch.cat(errs).mean())
+
+
+def validation_clips(cfg: Task2Config, val: ClipBank | None, rd: RunDir) -> tuple[torch.Tensor | None, int]:
+    """Fixed validation clips (clip_len context + val_horizon generated, shortened to fit the shots) or None."""
+    if val is None:
+        rd.print("WARNING: no validation frames: wm_best.pt is not written (only the final model is reported)")
+        return None, 0
+    want = min(cfg.val_clips, 16)
+    try:
+        c, h = fit_lengths(val, cfg.clip_len, cfg.val_horizon, cfg.clip_stride, want)
+    except ValueError:
+        rd.print("WARNING: the validation block has no 2-frame clip: wm_best.pt is not written")
+        return None, 0
+    length = c + h
+    n_avail = len(val.valid_starts(length, cfg.clip_stride))
+    n = max(1, min(cfg.val_clips, n_avail, (16384 * 64 * 64) // (length * cfg.resolution ** 2)))
+    rd.print(f"validation (checkpoint selection): {n} clips x ({c} context + {h} generated) frames")
+    return val.fixed_clips(n, length, cfg.clip_stride, seed=0), c
+
+
+def world_model_loss(cfg: Task2Config, wm: WorldModel, z: torch.Tensor, z_in: torch.Tensor,
+                     device) -> tuple[torch.Tensor, dict]:
+    """Training loss on a batch of clips z (B, clip_len, C, h, w); z_in is z with context noise.
+
+    Teacher-forced next-latent MSE plus a short self-rollout loss on a fraction of the batch. The model only
+    ever gets clip_len - 1 frames (the last frame of a clip is a target, never an input), so every temporal
+    position it is given here is supervised, and cfg.wm.max_frames = clip_len - 1 keeps rollouts on them.
+    """
+    with autocast(device, cfg.amp):
+        pred = wm(z_in[:, :-1]).float()
+    loss_tf = F.mse_loss(pred, z[:, 1:])
+    loss, stats = loss_tf, {"tf_mse": float(loss_tf)}
+    if cfg.rollout_k > 0 and cfg.rollout_weight > 0:
+        br = max(1, int(z.shape[0] * cfg.rollout_fraction))
+        k = cfg.rollout_k
+        seq, preds = z_in[:br, :cfg.clip_len - k], []
+        with autocast(device, cfg.amp):
+            for _ in range(k):
+                nxt = wm(seq)[:, -1:].float()
+                preds.append(nxt)
+                seq = torch.cat([seq, nxt], dim=1)
+        loss_ro = F.mse_loss(torch.cat(preds, 1), z[:br, cfg.clip_len - k:])
+        loss = loss + cfg.rollout_weight * loss_ro
+        stats["rollout_mse"] = float(loss_ro)
+    return loss, stats
+
+
+def train_world_model(cfg: Task2Config, vae_path: Path, train: ClipBank, val: ClipBank | None, test: ClipBank,
+                      device: torch.device, run_dir: Path) -> dict:
     rd = RunDir(run_dir, config=cfg)
     with rd.capture_errors():
         if rd.done and not cfg.force:
@@ -420,7 +520,11 @@ def train_world_model(cfg: Task2Config, vae_path: Path, train: ClipBank, test: C
         f = vae.cfg.downsample
         cfg.wm.latent_channels = vae.cfg.latent_channels
         cfg.wm.latent_size = cfg.resolution // f
-        cfg.wm.max_frames = max(cfg.clip_len, cfg.eval_context + 1)
+        # The model is given at most clip_len - 1 frames: the positions training supervises (the last frame of a
+        # clip is only a target). Rollouts slide that window and older frames reach the model through the EMA
+        # memory. (The old max(clip_len, eval_context + 1) put every evaluation prediction on positions that
+        # training never reached: pos_t rows past clip_len - 2 only ever saw weight decay.)
+        cfg.wm.max_frames = cfg.clip_len - 1
         wm = WorldModel(cfg.wm).to(device)
         rd.print(f"world model params {count_params(wm) / 1e6:.2f}M; latent {cfg.wm.latent_channels}x"
                  f"{cfg.wm.latent_size}x{cfg.wm.latent_size}; clip {cfg.clip_len}")
@@ -430,9 +534,12 @@ def train_world_model(cfg: Task2Config, vae_path: Path, train: ClipBank, test: C
         if st is not None:
             wm.load_state_dict(st["wm"])
             opt.load_state_dict(st["opt"])
-            step, elapsed, best = st["step"], st["elapsed"], st.get("best", best)
+            step, elapsed, best = st["step"], st["elapsed"], st.get("best_val", best)
             set_rng_state(st["rng"])
             rd.print(f"resumed world model at step {step}")
+        elif (rd.path / "wm_best.pt").exists():
+            (rd.path / "wm_best.pt").unlink()  # a previous run's pick, possibly made on the test clips
+        val_clips, val_context = validation_clips(cfg, val, rd)
         fit_eval_length(cfg, test, rd)
         eval_len = cfg.eval_context + cfg.eval_horizon
         n_avail = len(test.valid_starts(eval_len, cfg.clip_stride))
@@ -447,19 +554,22 @@ def train_world_model(cfg: Task2Config, vae_path: Path, train: ClipBank, test: C
 
         def checkpoint():
             rd.save_checkpoint({"wm": wm.state_dict(), "opt": opt.state_dict(), "step": step, "elapsed": clock.now(),
-                                "best": best, "rng": rng_state(), "wm_config": dataclasses.asdict(cfg.wm)})
+                                "best_val": best, "rng": rng_state(), "wm_config": dataclasses.asdict(cfg.wm)})
 
         def evaluate(tag: str) -> dict:
+            """Test metrics are only reported; the checkpoint is chosen on the validation clips."""
             nonlocal best
             wm.eval()
             m = evaluate_world_model(cfg, vae, wm, eval_clips, device, rd, tag)
+            v = validation_score(cfg, vae, wm, val_clips, val_context, device) if val_clips is not None else None
             wm.train()
-            rd.log_metrics(kind="wm_eval", step=step, hours=clock.now() / 3600, tag=tag, **m)
-            score = float(np.mean(m["model_latent_mse"]))
-            if score < best:
-                best = score
-                torch.save({"wm": wm.state_dict(), "wm_config": dataclasses.asdict(cfg.wm)}, rd.path / "wm_best.pt")
-            rd.print(f"[wm eval {tag}] latent_mse model={np.mean(m['model_latent_mse']):.4f} "
+            rd.log_metrics(kind="wm_eval", step=step, hours=clock.now() / 3600, tag=tag, val_latent_mse=v, **m)
+            if v is not None and v < best:
+                best = v
+                torch.save({"wm": wm.state_dict(), "wm_config": dataclasses.asdict(cfg.wm), "step": step,
+                            "val_score": v}, rd.path / "wm_best.pt")
+            rd.print(f"[wm eval {tag}] " + (f"val_latent_mse={v:.4f} " if v is not None else "") +
+                     f"latent_mse model={np.mean(m['model_latent_mse']):.4f} "
                      f"copy={np.mean(m['copy_latent_mse']):.4f} psnr model={np.mean(m['model_psnr']):.2f} "
                      f"decoded-copy={np.mean(m['copydec_psnr']):.2f} pixel-copy={np.mean(m['copypix_psnr']):.2f} "
                      f"vae_upper={np.mean(m['vae_psnr']):.2f}")
@@ -478,24 +588,8 @@ def train_world_model(cfg: Task2Config, vae_path: Path, train: ClipBank, test: C
             z = encode_clips(vae, clips, cfg.amp, device)
             sigma = torch.rand(z.shape[0], 1, 1, 1, 1, device=device) * cfg.ctx_noise
             z_in = z + sigma * torch.randn_like(z)
-            with autocast(device, cfg.amp):
-                pred = wm(z_in).float()
-            loss_tf = F.mse_loss(pred[:, :-1], z[:, 1:])
-            loss = loss_tf
-            stats = {"tf_mse": float(loss_tf), "lr": lr}
-            if cfg.rollout_k > 0 and cfg.rollout_weight > 0:
-                br = max(1, int(cfg.wm_batch * cfg.rollout_fraction))
-                k = cfg.rollout_k
-                ctx = z_in[:br, :cfg.clip_len - k]
-                seq, preds = ctx, []
-                with autocast(device, cfg.amp):
-                    for _ in range(k):
-                        nxt = wm(seq)[:, -1:].float()
-                        preds.append(nxt)
-                        seq = torch.cat([seq, nxt], dim=1)
-                loss_ro = F.mse_loss(torch.cat(preds, 1), z[:br, cfg.clip_len - k:])
-                loss = loss + cfg.rollout_weight * loss_ro
-                stats["rollout_mse"] = float(loss_ro)
+            loss, stats = world_model_loss(cfg, wm, z, z_in, device)
+            stats["lr"] = lr
             opt.zero_grad(set_to_none=True)
             loss.backward()
             stats["grad_norm"] = float(torch.nn.utils.clip_grad_norm_(wm.parameters(), 1.0))
@@ -522,7 +616,19 @@ def train_world_model(cfg: Task2Config, vae_path: Path, train: ClipBank, test: C
         torch.save({"wm": wm.state_dict(), "wm_config": dataclasses.asdict(cfg.wm)}, rd.path / "wm_final.pt")
         rd.write_json("wm_metrics.json", final)
         write_wm_report(rd, final)
-        rd.mark_done({"final": final})
+        best_val = None
+        if val_clips is not None and (rd.path / "wm_best.pt").exists():
+            bst = torch.load(rd.path / "wm_best.pt", map_location=device, weights_only=False)
+            wm.load_state_dict(bst["wm"])
+            wm.eval()
+            best_val = {**evaluate_world_model(cfg, vae, wm, eval_clips, device, rd, "best_val"),
+                        "step": bst["step"], "val_score": bst["val_score"]}
+            rd.write_json("wm_best_val_metrics.json", best_val)
+            write_wm_report(rd, best_val, name="report_best_val.md",
+                            title=f"checkpoint chosen on the validation clips (step {bst['step']})")
+            rd.print(f"[wm best_val] step {bst['step']} val_latent_mse={bst['val_score']:.4f} test latent_mse "
+                     f"model={np.mean(best_val['model_latent_mse']):.4f} copy={np.mean(best_val['copy_latent_mse']):.4f}")
+        rd.mark_done({"final": final, "best_val": best_val})
         return final
 
 
@@ -617,9 +723,9 @@ def evaluate_world_model(cfg: Task2Config, vae: VAE, wm: WorldModel, clips: torc
     return res
 
 
-def write_wm_report(rd: RunDir, m: dict) -> None:
+def write_wm_report(rd: RunDir, m: dict, name: str = "report.md", title: str = "final model") -> None:
     h = m["horizon"]
-    lines = ["# Task 2 - world model rollout metrics", "",
+    lines = [f"# Task 2 - world model rollout metrics ({title})", "",
              f"Context {m['context']} frames, autoregressive horizon {h}. Baselines repeat the last observed frame: "
              "'decoded copy' decodes its latent with the same VAE (the fair baseline: a latent model that predicts "
              "'no motion' scores exactly this), 'pixel copy' repeats the real frame (reference only, out of reach of "
@@ -632,7 +738,7 @@ def write_wm_report(rd: RunDir, m: dict) -> None:
                      f"{m['model_psnr'][k]:.2f} | {m['copydec_psnr'][k]:.2f} | {m['copypix_psnr'][k]:.2f} | "
                      f"{m['vae_psnr'][k]:.2f} | {m['model_ssim'][k]:.3f} | {m['copydec_ssim'][k]:.3f} | "
                      f"{m['model_lpips'][k]:.3f} | {m['copydec_lpips'][k]:.3f} | {m['copypix_lpips'][k]:.3f} |")
-    (rd.path / "report.md").write_text("\n".join(lines) + "\n")
+    (rd.path / name).write_text("\n".join(lines) + "\n")
 
 
 # --------------------------------------------------------------------------------------
@@ -651,14 +757,14 @@ def run(cfg: Task2Config) -> dict:
         if cfg.dataset == "mmnist":
             if cfg.smoke:  # training clips must fit in the (short) training sequences
                 cfg.clip_len = min(max(cfg.clip_len, cfg.eval_context + cfg.eval_horizon), cfg.mmnist_frames)
-        train, test, info = load_banks(cfg, device, rd)
+        train, val, test, info = load_banks(cfg, device, rd)
         rd.write_json("data_info.json", info)
         vae_path = root / "vae" / "vae.pt"
         if cfg.stage in ("vae", "all"):
             vae_path = train_vae(cfg, train, test, device, root / "vae")
         out = {}
         if cfg.stage in ("wm", "all"):
-            out = train_world_model(cfg, vae_path, train, test, device, root / "wm")
+            out = train_world_model(cfg, vae_path, train, val, test, device, root / "wm")
         rd.print("task 2 finished for", cfg.dataset)
         return out
 

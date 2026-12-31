@@ -50,6 +50,7 @@ class WorldModelConfig:
     rope_time: bool = False     # rotary (relative) time positions in temporal attention instead of learned pos_t
     ltm_every: int = 0          # >0: cross-attention to the long-term memory in every ``ltm_every``-th block
     ltm_age_buckets: int = 16   # log-spaced age buckets of memory slots
+    dropout: float = 0.0        # residual dropout on every attention / MLP output (training mode only)
 
 
 class TokenAttention(nn.Module):
@@ -129,8 +130,10 @@ class MemoryCrossAttention(nn.Module):
 
 
 class STBlock(nn.Module):
-    def __init__(self, dim: int, heads: int, mlp_ratio: float, cond_dim: int = 0, double_backward_safe: bool = False):
+    def __init__(self, dim: int, heads: int, mlp_ratio: float, cond_dim: int = 0, double_backward_safe: bool = False,
+                 dropout: float = 0.0):
         super().__init__()
+        self.drop = nn.Dropout(dropout) if dropout > 0 else nn.Identity()  # on each sub-layer output
         self.n1, self.n2, self.n3 = RMSNorm(dim, affine=False), RMSNorm(dim, affine=False), RMSNorm(dim, affine=False)
         self.sattn = TokenAttention(dim, heads, double_backward_safe)
         self.tattn = TokenAttention(dim, heads, double_backward_safe)
@@ -156,14 +159,15 @@ class STBlock(nn.Module):
         b, t, n, d = x.shape
         s1, sc1, g1, s2, sc2, g2, s3, sc3, g3 = [m[:, None, None, :] for m in self._mod(c, b)]
         h = self.n1(x) * (1 + sc1) + s1
-        h = self.sattn(h.reshape(b * t, n, d)).reshape(b, t, n, d)
+        h = self.drop(self.sattn(h.reshape(b * t, n, d)).reshape(b, t, n, d))
         x = x + (1 + g1) * h if not self.cond_dim else x + g1 * h
         h = self.n2(x) * (1 + sc2) + s2
         h = h.permute(0, 2, 1, 3).reshape(b * n, t, d)
         h = self.tattn(h, causal=causal, window=window, rope=rope).reshape(b, n, t, d).permute(0, 2, 1, 3)
+        h = self.drop(h)
         x = x + (1 + g2) * h if not self.cond_dim else x + g2 * h
         h = self.n3(x) * (1 + sc3) + s3
-        h = self.mlp(h)
+        h = self.drop(self.mlp(h))
         return x + (1 + g3) * h if not self.cond_dim else x + g3 * h
 
 
@@ -195,8 +199,8 @@ class WorldModel(nn.Module):
         self.pos_s = nn.Parameter(torch.randn(self.n_tokens, cfg.dim) * 0.02)
         self.pos_t = nn.Parameter(torch.randn(cfg.max_frames, cfg.dim) * 0.02)
         self.noise_inp = nn.Linear(cfg.noise_dim, cfg.dim) if cfg.noise_dim else None
-        self.blocks = nn.ModuleList([STBlock(cfg.dim, cfg.heads, cfg.mlp_ratio, cfg.cond_dim, double_backward_safe)
-                                     for _ in range(cfg.depth)])
+        self.blocks = nn.ModuleList([STBlock(cfg.dim, cfg.heads, cfg.mlp_ratio, cfg.cond_dim, double_backward_safe,
+                                             cfg.dropout) for _ in range(cfg.depth)])
         if cfg.ltm_every:
             e = cfg.ltm_every
             self.ltm_blocks = nn.ModuleDict({str(i): MemoryCrossAttention(cfg.dim, cfg.heads)

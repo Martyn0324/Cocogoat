@@ -85,3 +85,24 @@ rank these arms. What stays consistent from 4000 to 5000: low gamma doubles pair
 doubles the overfit gap (0.14 vs 0.31) and grows the logit level (-0.83 vs -2.27).
 Commit 0d0b7af's message says low gamma "gave a worse FD": that holds at 4000/4500 only. The case for holding
 gamma rests on the Colab divergence (Task 3 image critic) plus these critic-health signals, not on bench FD.
+
+## Task 3 VAE training log (Drive task3 vae/log.txt, read 2026-12-31)
+- Colab VAE: 9.78M params (channels 64,128,256,256, f8, 16 latent ch), D 3.93M, batch 128, 2 h = 39,500 steps.
+- 8.1 it/s until the adversarial term starts (35% of the time budget = step ~20.5k), then 4.1 it/s: the
+  adversarial phase halves throughput (so 65% of the budget buys only ~19k of the 39.5k steps).
+- train LPIPS 0.383 (500) -> 0.170 (4k) -> 0.121 (10k) -> 0.0995 (20k, before adv) -> 0.090 (21k) -> 0.076 (39.5k);
+  rec_l1 0.178 -> 0.078 (20k) -> 0.070 (39.5k). Still falling slowly at the end (LR already 2e-5).
+- VAE critic: d_loss 0.30 (21k) -> 0.02 (37k+), gap 1.1 -> 4.0; g_adv 1.4 -> 4.1. adv_w (= 0.1 x adaptive
+  weight) 0.024 -> 0.002-0.008. By construction (VQGAN adaptive weight) the adversarial gradient at the
+  decoder's last layer is 0.1 x the reconstruction gradient there; LDM KL autoencoders use 0.5.
+- Final holdout (n=2000): PSNR 25.48, LPIPS 0.096 (train batches 0.076), rFID 33.3.
+- KL: kl ~5.4 nats per latent element at beta 1e-3 (posterior std ~0.003 raw vs latent std ~0.35): nearly
+  deterministic latents; KL term ~3% of the loss. Not a blur source.
+
+## Task 2: evaluation used untrained temporal positions (found 2026-12-31)
+- Training loss is on pred[:, :-1] of 16-frame clips: outputs 0..14 are supervised, so pos_t rows 15.. never get
+  a gradient (only weight decay). Colab: max_frames = max(clip_len, eval_context + 1) = 65 and the evaluation
+  gave 42 context frames, so every t+1 prediction came from position 41 and later horizon steps from 42..64.
+- Fix: the model is only given clip_len - 1 frames (training forward on clip[:, :-1]; max_frames = clip_len - 1;
+  rollouts slide that window, EMA memory carries older frames). Task 5 had the same issue in long generation
+  (window = max_frames = ctx + roll, trained positions 0..ctx+roll-2): now max_frames = ctx + roll - 1.

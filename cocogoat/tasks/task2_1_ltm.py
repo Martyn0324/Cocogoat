@@ -46,6 +46,8 @@ from cocogoat.tasks.task2_world import (
     load_banks,
     smoke_config as task2_smoke_config,
     train_vae,
+    validation_clips,
+    validation_score,
     write_wm_report,
 )
 from cocogoat.train import (
@@ -110,7 +112,7 @@ def arm_wm_config(cfg: Task21Config, arm: str, vae) -> WorldModelConfig:
     return wm
 
 
-def train_arm(cfg: Task21Config, arm: str, vae_path: Path, train, test, device, run_dir: Path) -> dict:
+def train_arm(cfg: Task21Config, arm: str, vae_path: Path, train, val, test, device, run_dir: Path) -> dict:
     rd = RunDir(run_dir, config=cfg)
     with rd.capture_errors():
         if rd.done and not cfg.force:
@@ -130,9 +132,12 @@ def train_arm(cfg: Task21Config, arm: str, vae_path: Path, train, test, device, 
         if st is not None:
             wm.load_state_dict(st["wm"])
             opt.load_state_dict(st["opt"])
-            step, elapsed, best = st["step"], st["elapsed"], st.get("best", best)
+            step, elapsed, best = st["step"], st["elapsed"], st.get("best_val", best)
             set_rng_state(st["rng"])
             rd.print(f"resumed at step {step}")
+        elif (rd.path / "wm_best.pt").exists():
+            (rd.path / "wm_best.pt").unlink()  # a previous run's pick, possibly made on the test clips
+        val_clips, val_context = validation_clips(cfg, val, rd)
         fit_eval_length(cfg, test, rd)
         eval_len = cfg.eval_context + cfg.eval_horizon
         n_avail = len(test.valid_starts(eval_len, cfg.clip_stride))
@@ -145,7 +150,7 @@ def train_arm(cfg: Task21Config, arm: str, vae_path: Path, train, test, device, 
 
         def checkpoint():
             rd.save_checkpoint({"wm": wm.state_dict(), "opt": opt.state_dict(), "step": step, "elapsed": clock.now(),
-                                "best": best, "rng": rng_state(), "wm_config": dataclasses.asdict(wm.cfg)})
+                                "best_val": best, "rng": rng_state(), "wm_config": dataclasses.asdict(wm.cfg)})
 
         def evaluate(tag: str) -> dict:
             nonlocal best
@@ -154,13 +159,15 @@ def train_arm(cfg: Task21Config, arm: str, vae_path: Path, train, test, device, 
             m = evaluate_world_model(cfg, vae, runner, eval_clips, device, rd, tag,
                                      spans={f"1-{min(W, H)}": (0, W), f"{W + 1}-{H}": (W, H)})
             m.update({f"eval_{k}": v for k, v in runner.last_stats.items()})
+            v = validation_score(cfg, vae, runner, val_clips, val_context, device) if val_clips is not None else None
             wm.train()
-            rd.log_metrics(kind="wm_eval", step=step, hours=clock.now() / 3600, tag=tag, **m)
-            score = float(np.mean(m["model_latent_mse"]))
-            if score < best:
-                best = score
-                torch.save({"wm": wm.state_dict(), "wm_config": dataclasses.asdict(wm.cfg)}, rd.path / "wm_best.pt")
-            rd.print(f"[{arm} eval {tag}] latent_mse model={np.mean(m['model_latent_mse']):.4f} "
+            rd.log_metrics(kind="wm_eval", step=step, hours=clock.now() / 3600, tag=tag, val_latent_mse=v, **m)
+            if v is not None and v < best:  # chosen on validation clips; the test clips only report
+                best = v
+                torch.save({"wm": wm.state_dict(), "wm_config": dataclasses.asdict(wm.cfg), "step": step,
+                            "val_score": v}, rd.path / "wm_best.pt")
+            rd.print(f"[{arm} eval {tag}] " + (f"val_latent_mse={v:.4f} " if v is not None else "") +
+                     f"latent_mse model={np.mean(m['model_latent_mse']):.4f} "
                      f"copy={np.mean(m['copy_latent_mse']):.4f} psnr model={np.mean(m['model_psnr']):.2f} "
                      f"decoded-copy={np.mean(m['copydec_psnr']):.2f} " + " ".join(f"{k}={v:.3g}" for k, v in
                                                                        runner.last_stats.items()))
@@ -336,10 +343,14 @@ def run(cfg: Task21Config) -> dict:
     rd = RunDir(root, config=cfg)
     with rd.capture_errors():
         rd.print(f"env: {describe_env()}")
-        train, test, info = load_banks(cfg, device, rd)
+        train, val, test, info = load_banks(cfg, device, rd)
         if cfg.dataset != "mmnist" and cfg.cross_cuts:
-            for bank in (train, test):
-                bank.seg = torch.zeros_like(bank.seg)
+            for bank in (train, val, test):
+                if bank is None:
+                    continue
+                # merge the shots, but keep the training frames on the two sides of the validation block apart
+                # (video_banks offsets each block's segment ids by a multiple of 10**6)
+                bank.seg = torch.div(bank.seg, 10 ** 6, rounding_mode="floor")
                 bank._starts = {}
             rd.print("clips may cross scene cuts (cross_cuts=True)")
         rd.write_json("data_info.json", info)
@@ -349,7 +360,7 @@ def run(cfg: Task21Config) -> dict:
         else:
             rd.print(f"no VAE at {vae_path}: training one for this experiment")
             vae_path = train_vae(cfg, train, test, device, root / "vae")
-        results = {arm: train_arm(cfg, arm, vae_path, train, test, device, root / arm) for arm in cfg.arms}
+        results = {arm: train_arm(cfg, arm, vae_path, train, val, test, device, root / arm) for arm in cfg.arms}
         out = compare_arms(cfg, results, root)
         rd.print((root / "compare.md").read_text())
         return out

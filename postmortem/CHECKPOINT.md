@@ -1,72 +1,62 @@
-# Checkpoint: post-mortem and fixes (paused 2026-12-25, ~22:00 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~04:50 UTC)
 
-Cold-start notes for resuming. Branch `claude/cocogoat-revival-glfnmz`. Read `postmortem_draft.md` (findings so far)
-and `evidence.md` (raw numbers) next. `bench/` holds the CPU test benches (not part of the package).
+Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
+Read `postmortem_draft.md` (findings) and `evidence.md` (raw numbers) next. `bench/` = CPU test benches.
 
 ## Request being worked on
-Post-mortem of the 5 Colab tasks: find the root causes of weak results with small CPU tests, fix them with unit
-tests, then hand back improved configs for Colab. Go easiest task first; Task 3 (latent GAN) is the priority.
-Rules: no pre-trained generative models, no human evaluation, no distillation, no training on the user's machine.
+Post-mortem of the 5 Colab tasks: find root causes of weak results with small CPU tests, fix them with unit
+tests, hand back improved Colab configs. Easiest task first; Task 3 (latent GAN) is the priority.
+Rules: pre-trained classifiers/embeddings OK (VGG, Inception, CLIP, ResNet features); no pre-trained generative
+models, no distillation, no human evaluation, no checkpoint choice on test data. No training on the user's
+machine; small CPU tests here. Check library versions before using an API. Never commit Drive IDs, personal paths
+or dataset contents.
 
-## Done this session (pushed)
-- `ca72dff`: critic head (fc / out / projection) runs in fp32 under autocast. RpGAN leaves the logit level
-  free; bf16 rounding swamped the differences once it drifted (test: error 1.83 -> 0.035). `d_step` also logs
-  `<critic>/pair_std` and `<critic>/logit_mean`, so the next Colab logs show critic noise and drift.
-- `0d0b7af`: Task 3 holds `gamma_img = 2.0` and `gamma_lat = 1.0` (they used to decay to 10%). Evidence: the Colab
-  image critic diverged once gamma_img fell below ~0.4. CORRECTION to that commit message: bench FD does not
-  separate the arms (low gamma was worse at 4000-4500 steps, better at 5000). The bench signals that hold are
-  pair_std x2, overfit gap x2 and a larger logit level with low gamma.
-- Test suite: 49 passed (`pytest -q tests/`, ~275 s on 4 CPU cores).
+## Done (earlier sessions, pushed): ca72dff (fp32 critic head, pair_std/logit_mean logs), 0d0b7af (Task 3 gamma
+held: img 2.0, lat 1.0), 7d24e3c (notes/benches).
 
-## Bench results (32 px GAN stress arms, branched from c100 step 3500; see evidence.md)
-| arm | setting | FD 4500 | FD 5000 | pair_std 5000 | overfit gap 5000 |
-|---|---|---|---|---|---|
-| S0 | control: gamma 2, aug p 0.2 -> 0.6 | 358.8 | 354.4 | 0.28 | 0.14 |
-| S1 | gamma 0.2 | 382.9 | 344.7 | 0.71 | 0.31 |
-| S2 | aug p 0.8 | 379.2 | 361.7 (327.1 at 6000) | 0.20 | 0.10 |
-| S3 | gamma 0.2 + p 0.8 | 389.3 | 343.5 | 0.55 | 0.25 |
-High augmentation alone is healthy at this scale. No arm collapsed. The bench cannot reproduce the Task 1 Colab
-collapse, which came at ~9k steps, batch 256, 46k images.
+## Done this session (see git log after the next commit)
+- Task 2 root cause found: training on 16-frame clips supervises outputs 0..14 only (loss on pred[:, :-1]), so
+  pos_t rows 15.. never get a gradient. Colab used max_frames = eval_context + 1 = 65 and gave 42 context frames,
+  so EVERY evaluation prediction came from an untrained position (41..64).
+  Fix: `world_model_loss` (task2_world.py) feeds clip[:, :-1]; `cfg.wm.max_frames = clip_len - 1`; rollouts slide
+  that window (EMA memory keeps older frames). Task 5 same bug in long generation: max_frames = ctx + roll - 1.
+  Tests: test_world_model_is_only_given_temporal_positions_that_training_supervises,
+  test_task2_sizes_the_world_model_window_to_the_training_clips.
+- Task 2 checkpoint selection on a validation block cut from the end of the training frames (shot-aligned), not
+  on test clips: `validation_block`, `video_banks` (data/video.py), `validation_clips`, `validation_score`;
+  wm_best.pt by val score; wm_best_val_metrics.json / report_best_val.md. Same in Task 2.1. Tests added.
+- `WorldModelConfig.dropout` (residual dropout in STBlock), off by default; test added.
+- `VAEConfig.decoder_channels / decoder_blocks` (asymmetric VAE: wider decoder, same latent); test added.
+  vae_bench.py `--dec_channels/--dec_blocks`; vae_export.py passes them.
+- gan_bench.py: transitional conditioning now matches Shahbazi et al. Eq. 3 (two critic branches,
+  L = L_uc + lambda L_c; `--transition_mode paper` default; old summed-logit form = `sum`).
+- Colab Task 3 VAE log analysed (evidence.md): adversarial phase halves throughput; adversarial gradient is
+  0.1 x reconstruction gradient at the last layer by construction (LDM uses 0.5); VAE critic wins (d_loss 0.02).
+- Task 1 data: 45,935 images, 100 CLIP k-means classes (~460/class). Task 3 used the same labels and did NOT
+  collapse: evidence against "collapse by conditioning" as Task 1's cause (paper regime: ~100 images/class).
 
-VAE adversarial-weight A/B (64 px, f4 VAE, forked at step 1000):
-- adv 0.1 at 2500: PSNR 19.83, LPIPS 0.192, FD 521. adv_w settles ~0.013 and the VAE critic wins easily
-  (d_loss 0.04), so the adversarial term does little.
-- adv 0.5 at 2000: PSNR 19.00, LPIPS 0.214, FD 534, against 19.66 / 0.199 / 564 for adv 0.1 at the same step.
-- Not finished; read `bench/runs_vae_f4*.txt` if the container survived.
+## Running / results so far (scratchpad, lost if the container dies)
+Scratchpad root: /tmp/claude-0/s/896917236125/scratchpad (data/anime64_dedup.npy = 17,029 public CC0 anime
+faces, huggan/anime-faces with 4,522 exact duplicates removed; NOT the user's Task 1 data; data/mnist).
+- Task 2 proxy (bench/wm_bench.py, Moving MNIST 32 px -> 16x8x8, dim192 depth4 patch2 2.45M, 3000 steps):
+  wm/P32, P256, P2048 (n_train sequences of 20 frames), P32drop (dropout 0.1). Table: `python bench/wmshow.py
+  "<scratch>/wm/P*/log.jsonl"`. At step 750: test tf15 (trained position) 0.58-0.66, tf16 (first untrained
+  position) +0.03-0.05, copy 1.02-1.07; P32 train 0.30 vs test 0.66 (memorisation), P2048 0.55 vs 0.58.
+  When finished: `python bench/wm_posthoc.py <scratch>/wm/P32 ...` (window 15 vs absolute positions vs copy,
+  41-step rollouts in both protocols; writes posthoc.json per run).
+- Task 3: t3/V0 = f4 VAE (32,64,128; 0.68M) 3000 steps, adv from step 1050. Next: export
+  (`python bench/vae_export.py <scratch>/t3/V0 --out <scratch>/t3/V0_vae.pt --data <anime64_dedup>`; or use
+  V0/vae.pt written at the end), then latent-GAN A/B: lgan_bench.py --vae ... L_def (gamma_img 2->0.2,
+  gamma_lat 1->0.1 = old) vs L_hold (2.0 2.0 / 1.0 1.0 = new), --data anime64_dedup, 4000 steps.
 
-## Findings per task (detail in postmortem_draft.md)
-- Task 1: collapse at ~9k steps with gamma held at 2. Rejected causes: gamma decay, lazy R1, bf16 penalty,
-  the shift-conv path. Still open: conditioning with few images per class (Shahbazi et al., ICLR 2022,
-  arXiv 2201.06578: phase the condition in) and same-class mbstd groups. The new pair_std / logit_mean logs
-  will tell whether the fp32 head changes anything.
-- Task 2: the world model never beat copy-last-frame on held-out clips. Held-out t+1 error was best at the
-  first eval (0.0281 at 2.1k steps; copy is 0.0197) and rose to 0.0388. Train error fell 0.019 -> 0.0018.
-  The split is temporal (last 10% of the video = unseen shots), with 19M parameters on 5,130 frames.
-  `wm_best.pt` is chosen on the test clips; reported metrics use the final model, so nothing leaked.
-- Task 3: the image critic diverged after gamma decay (fixed above). The VAE is also a floor: rFID 33 (n = 2000),
-  generator FID 64.8 vs reals and 27.2 vs decoded reals. A sharper decoder is the next lever.
-- Task 4: the SR stage is weak (+0.7 dB over bicubic; 1.09M params). `bench/sr_bench.py` is written but not run.
-- Task 5: OOM fixed earlier (gradient checkpointing). Its VAE has row seams (seam_h 1.34). Its gammas still decay
-  (lat 1 -> 0.1, img 30 -> 3); Task 4 decays too. Check their critic logs before changing them.
-
-## Next steps, in order
-1. Task 2: CPU proxy on Moving MNIST (MNIST downloads fine via torchvision). Use few training sequences and
-   pixel-unshuffled 32 px frames as 16x8x8 "latents". Arms: baseline / smaller model / dropout / latent flip
-   augmentation; measure held-out t+1 MSE against copy. Then: add a `dropout` option to `WorldModelConfig` (STBlock
-   attention + MLP) with a test; pick the checkpoint on a validation block cut from the END of the training frames
-   (not the test clips); apply what the proxy supports.
-2. Task 3: resume the latent-GAN A/B (`bench/runs/L_def`, `L_hold`, both at step 0 with resume.pt) on the
-   f4 VAE. Then VAE arms for a sharper decoder: adv weight, longer budget, decoder width.
-3. Task 1: branch from c100@3500: transitional conditioning (condition phased in) vs control.
-4. Task 4: run `sr_bench.py` (capacity test). Task 5: track VAE seams over checkpoints; consider a symmetric
-   shortcut in `ResidualUp`.
-5. Fold `postmortem_draft.md` into a final report; update notebooks and README; commit and push.
+## Next steps
+1. Task 2: post-hoc eval; write the finding + Colab config (fix is automatic; maybe dropout / smaller WM).
+2. Task 3: L_def vs L_hold; VAE arms (adv 0.5 fork from V0 step-1000 resume.pt; wide decoder --dec_channels).
+3. Task 1: gan_bench --classes 100 (2000 imgs) control vs --transition 0.1 0.3 (paper mode) vs unconditional.
+4. Task 4: sr_bench.py (pass --data) default vs wider SR net. Task 5: seam_ratio on bench VAEs.
+5. Final report (fold draft), notebooks (settings cells use --override JSON), README; pytest; commit, push.
 
 ## Bench operation notes
-- Python venv: `/root/cocovenv/bin/python` (CPU torch). 4 cores. Run benches from `postmortem/bench/` or copy them
-  to the scratchpad. Data: `anime64.npy` (21,551 images, 64 px) was built from the Task 1 dataset in an earlier
-  session; it is not in the repo and must be rebuilt.
-- Memory: bash processes share a 13.35 GiB cgroup limit; the OOM killer fired 3 times. Keep at most ~4 bench
-  processes (GAN 1.4 GB, VAE 2.1 GB, latent GAN 2.7-3.6 GB each).
-- Linux sometimes stacks processes on one core: check with `top`, spread them with `taskset -cp <core> <pid>`.
-- Logs: `python show.py "runs/S*/log.jsonl"` (GAN), `python lshow.py "runs/L_*/log.jsonl"` (latent GAN).
+- venv: /root/cocovenv/bin/python (torch 2.16.0+cpu). 4 cores, 13.35 GiB cgroup limit; ~1.5 GB per wm/GAN
+  bench, ~2 GB VAE, ~3 GB latent GAN. Pin with `taskset -c`. Bench default --data paths are stale: pass --data.
+- Never sleep > ~110 s in a foreground Bash call (120 s tool timeout).

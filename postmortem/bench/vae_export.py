@@ -14,7 +14,9 @@ args = json.loads((run / "args.json").read_text())
 st = torch.load(run / "resume.pt", weights_only=False)
 vcfg = VAEConfig(latent_channels=args["latent"], channels=tuple(int(c) for c in args["channels"].split(",")),
                  blocks=tuple(int(b) for b in args["blocks"].split(",")), mid_blocks=1, attn=bool(args["attn"]),
-                 heads=4, expansion=args["expansion"], kernel=args["kernel"])
+                 heads=4, expansion=args["expansion"], kernel=args["kernel"],
+                 decoder_channels=tuple(int(c) for c in args["dec_channels"].split(",")) if args.get("dec_channels") else None,
+                 decoder_blocks=tuple(int(b) for b in args["dec_blocks"].split(",")) if args.get("dec_blocks") else None)
 vae = VAE(vcfg); vae.load_state_dict(st["vae"]); vae.eval()
 x = torch.from_numpy(np.load(a.data)[: -args["n_test"]][:4000]).permute(0, 3, 1, 2).float() / 127.5 - 1
 with torch.no_grad():

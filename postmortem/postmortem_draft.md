@@ -97,12 +97,35 @@ with gradients at every step. Fix: gradient checkpointing of the world-model blo
 
 ## Task 2 / 2.1
 
-- The "copy last frame" baseline used real pixels (49 dB at t+1), which no latent model can reach since the VAE
-  alone tops out at 30 dB. The baseline now decodes the copied latent with the same VAE; the pixel copy is kept
-  as a labelled reference.
-- Task 2.1 differences between the arms were within noise; the comparison now reports paired bootstrap 95%
-  confidence intervals over held-out clips (they cover clip noise only: one training run per arm).
-- OPEN: the world model over-fits (train MSE 0.002 vs test 0.039).
+Evidence (Colab, Shelter, 17.2k steps): held-out t+1 latent MSE 0.028 at the first evaluation (2.1k steps), rising
+to 0.039; copying the last frame scores 0.0197. Training MSE fell 0.016 -> 0.002. The model is residual with a
+zero-initialised head (it starts as "copy"), so it got worse than copy within the first 2k steps and never
+recovered.
+
+Root cause 1 - every evaluation prediction came from an untrained temporal position. Training uses 16-frame
+clips with the loss on outputs 0..14 (the output at the last frame has no target), so the learned temporal
+position embeddings pos_t[15..] never receive a gradient; they stay at their random initialisation, shrunk by
+weight decay. The Colab run set max_frames = eval_context + 1 = 65 and gave the model 42 context frames, so each
+t+1 prediction came from position 41 and the later horizon steps from positions 42..64. The CPU proxy (Moving
+MNIST, same model code and training step) measures the cost on the same model and the same target frames:
+OPEN-NUMBERS (bench/wm_posthoc.py). Fix: the model is only given clip_len - 1 frames (training feeds clip[:, :-1];
+max_frames = clip_len - 1); rollouts slide that window and older frames reach the model through its EMA memory.
+Task 5 had the same issue in long generations (fixed: max_frames = ctx + roll - 1). Tests:
+test_world_model_is_only_given_temporal_positions_that_training_supervises and
+test_task2_sizes_the_world_model_window_to_the_training_clips.
+
+Root cause 2 - memorisation: 19M parameters on 5,130 frames (~3.7k parameters per training frame). The proxy at
+the same ratio (32 training sequences, 2.45M parameters) reproduces the Colab curve's shape: held-out error
+bottoms out early and then rises while training error keeps falling; with 8x more sequences most of the gap
+closes. Dropout 0.1 helps a little. OPEN-NUMBERS. Fixes: the best checkpoint is now chosen on a validation block
+cut from the end of the training frames, on shot boundaries (it used to be chosen on the test clips; the reported
+metrics were from the final model, so nothing leaked); optional dropout (WorldModelConfig.dropout).
+
+Already fixed earlier: the "copy last frame" baseline used real pixels (49 dB at t+1), which no latent model can
+reach since the VAE alone tops out at 30 dB; it now decodes the copied latent with the same VAE. Task 2.1
+differences were within noise; the comparison reports paired bootstrap 95% confidence intervals over held-out
+clips (clip noise only: one training run per arm). Task 2.1 uses rotary time positions, so root cause 1 does not
+apply to it.
 
 ## Other fixes
 

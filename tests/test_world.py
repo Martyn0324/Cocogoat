@@ -330,3 +330,154 @@ def test_decoder_checkpointing_is_exact_and_saves_memory():
     out.square().mean().backward()
     assert torch.allclose(out, ref, atol=1e-6) and torch.allclose(z.grad, g_ref, atol=1e-6)
     assert b_ck < 0.35 * b_ref, (b_ck, b_ref)
+
+
+def test_world_model_dropout_is_off_by_default_and_only_active_in_training():
+    torch.manual_seed(0)
+    base = dict(latent_channels=4, latent_size=4, dim=32, depth=2, heads=4, max_frames=8)
+    z = torch.randn(2, 6, 4, 4, 4)
+    # default: no dropout anywhere -> train and eval modes give identical outputs
+    wm0 = WorldModel(WorldModelConfig(**base))
+    with torch.no_grad():
+        wm0.head.weight.normal_()  # leave the "copy" initialisation so the blocks matter
+    assert WorldModelConfig().dropout == 0.0
+    assert torch.equal(wm0.train()(z), wm0.eval()(z))
+    # dropout > 0: stochastic in training mode only; same weights load across configs
+    wm1 = WorldModel(WorldModelConfig(**base, dropout=0.5))
+    wm1.load_state_dict(wm0.state_dict())
+    wm1.train()
+    a, b = wm1(z), wm1(z)
+    assert not torch.allclose(a, b)
+    a.square().mean().backward()
+    assert all(p.grad is not None for p in wm1.blocks.parameters() if p.requires_grad)
+    wm1.eval()
+    with torch.no_grad():
+        assert torch.equal(wm1(z), wm1(z))
+        assert torch.allclose(wm1(z), wm0.eval()(z), atol=1e-6)
+
+
+def _shots(lengths, seed=0):
+    """Consecutive shots, one flat grey level per shot (+ small noise) -> uint8 frames (N, 8, 8, 3)."""
+    rng = np.random.default_rng(seed)
+    parts = [np.full((n, 8, 8, 3), 30 + (i * 67) % 200, np.uint8) + rng.integers(0, 3, (n, 8, 8, 3)).astype(np.uint8)
+             for i, n in enumerate(lengths)]
+    return np.concatenate(parts)
+
+
+def test_validation_block_is_cut_from_the_end_of_training_on_shot_boundaries():
+    from cocogoat.data.video import validation_block
+
+    frames = _shots([10, 20, 20, 20, 15, 10, 5])            # cuts at 10, 30, 50, 70, 85, 95; 100 frames
+    seg, train, cuts = frames_to_segments(frames, test_fraction=0.1)
+    assert list(cuts) == [10, 30, 50, 70, 85, 95] and train.sum() == 90
+    test = ~train
+    seg, val = validation_block(seg, train, cuts, fraction=0.2)
+    # whole shots, ending at the last cut before the test split (the shot 85..94 straddles the split)
+    assert list(np.flatnonzero(val)) == list(range(70, 85))
+    train = train & ~val
+    assert set(seg[train]).isdisjoint(seg[val]) and set(seg[val]).isdisjoint(seg[test])
+    assert seg[69] != seg[85]                                 # train frames on both sides never join in a clip
+    assert not validation_block(*frames_to_segments(frames, test_fraction=0.1), fraction=0.0)[1].any()
+    # a single long shot: no cut to align to -> a plain block of the requested size, still never joined
+    seg1, train1, cuts1 = frames_to_segments(_shots([100]), test_fraction=0.1)
+    seg1, val1 = validation_block(seg1, train1, cuts1, fraction=0.2)
+    assert list(np.flatnonzero(val1)) == list(range(70, 90)) and seg1[69] != seg1[70]
+
+
+def test_video_banks_hold_out_a_validation_block():
+    from cocogoat.tasks.task2_world import video_banks
+
+    frames = _shots([10, 20, 20, 20, 15, 10, 5])
+    train, val, test, info = video_banks(frames, val_fraction=0.2, device="cpu")
+    assert (len(train), len(val), len(test)) == (75, 15, 10)
+    assert info["train_frames"] == 75 and info["val_frames"] == 15 and info["test_frames"] == 10
+    assert len(val.valid_starts(15)) == 1 and len(val.valid_starts(16)) == 0   # one whole 15-frame shot
+    train0, val0, _, _ = video_banks(frames, val_fraction=0.0, device="cpu")
+    assert val0 is None and len(train0) == 90
+
+
+def test_best_world_model_is_chosen_on_validation_clips_not_test_clips(tmp_path, monkeypatch):
+    """wm_best.pt must follow the validation score; the test clips only report."""
+    import json
+
+    import cocogoat.tasks.task2_world as t2
+
+    cfg = t2.smoke_config(t2.Task2Config())
+    cfg.run_root, cfg.dataset, cfg.device, cfg.stage = str(tmp_path), "mmnist", "cpu", "vae"
+    t2.run(cfg)                                                # tiny VAE for the world-model stage
+    val_scores = iter([5.0, 3.0, 4.0, 6.0, 7.0, 8.0, 9.0, 9.5])  # best at the 2nd evaluation
+    monkeypatch.setattr(t2, "validation_score", lambda *a, **k: next(val_scores))
+    real_eval = t2.evaluate_world_model
+    test_scores = iter([0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2])  # test keeps improving: must not decide
+
+    def fake_eval(*a, **k):
+        m = real_eval(*a, **k)
+        s = next(test_scores)
+        m["model_latent_mse"] = [s] * len(m["model_latent_mse"])
+        return m
+
+    monkeypatch.setattr(t2, "evaluate_world_model", fake_eval)
+    cfg.stage, cfg.max_steps, cfg.eval_minutes = "wm", 3, 0.0
+    t2.run(cfg)
+    wm_dir = tmp_path / "mmnist" / "wm"
+    best = torch.load(wm_dir / "wm_best.pt", map_location="cpu", weights_only=False)
+    assert best["val_score"] == 3.0 and best["step"] == 2
+    summary = json.loads((wm_dir / "wm_best_val_metrics.json").read_text())
+    assert summary["step"] == 2 and summary["val_score"] == 3.0 and "model_latent_mse" in summary
+
+
+def test_world_model_is_only_given_temporal_positions_that_training_supervises():
+    """Training on clip_len-frame clips supervises outputs 0..clip_len-2; rollouts must stay on those positions.
+
+    The Colab run had max_frames = eval_context + 1 = 65 with 16-frame clips: pos_t rows 15..64 never got a
+    gradient, yet every evaluation prediction came from one of them.
+    """
+    import cocogoat.tasks.task2_world as t2
+
+    cfg = t2.Task2Config()
+    cfg.clip_len, cfg.rollout_k, cfg.rollout_fraction, cfg.amp = 8, 3, 0.5, False
+    cfg.wm = WorldModelConfig(latent_channels=4, latent_size=4, dim=32, depth=1, heads=2,
+                              max_frames=cfg.clip_len - 1)  # what train_world_model sets
+    torch.manual_seed(0)
+    wm = WorldModel(cfg.wm)
+    torch.nn.init.normal_(wm.head.weight, std=0.02)  # the zero-init head would block every input gradient
+    z = torch.randn(4, cfg.clip_len, 4, 4, 4)
+    loss, stats = t2.world_model_loss(cfg, wm, z, z, torch.device("cpu"))
+    loss.backward()
+    assert {"tf_mse", "rollout_mse"} <= set(stats)
+    trained = wm.pos_t.grad.abs().sum(dim=1) > 0
+    assert trained.all(), f"untrained positions: {(~trained).nonzero().flatten().tolist()}"
+
+    seen = []
+    orig = wm.forward
+    wm.forward = lambda x, *a, **k: (seen.append(x.shape[1]), orig(x, *a, **k))[1]
+    with torch.no_grad():
+        wm.eval().rollout(torch.randn(1, 3 * cfg.clip_len, 4, 4, 4), 5)  # far longer context than a clip
+    assert max(seen) == cfg.wm.max_frames == len(trained)
+
+
+def test_task2_sizes_the_world_model_window_to_the_training_clips(tmp_path):
+    import cocogoat.tasks.task2_world as t2
+
+    cfg = t2.smoke_config(t2.Task2Config())
+    cfg.run_root, cfg.dataset, cfg.device, cfg.stage = str(tmp_path), "mmnist", "cpu", "all"
+    cfg.max_steps = 2
+    t2.run(cfg)
+    best = torch.load(tmp_path / "mmnist" / "wm" / "wm_best.pt", map_location="cpu", weights_only=False)
+    assert best["wm_config"]["max_frames"] == cfg.clip_len - 1
+
+
+def test_asymmetric_vae_widens_only_the_decoder():
+    import dataclasses
+
+    base = dict(channels=(16, 16, 32), blocks=(1, 1, 1), mid_blocks=1, heads=2, expansion=2.0, latent_channels=8)
+    sym = VAE(VAEConfig(**base))
+    asym = VAE(VAEConfig(**base, decoder_channels=(32, 32, 64), decoder_blocks=(1, 2, 2)))
+    x = torch.rand(2, 3, 32, 32) * 2 - 1
+    rec, _, _, z = asym(x)
+    assert rec.shape == x.shape and z.shape == sym(x)[3].shape == (2, 8, 8, 8)   # same latent space
+    n = lambda m: sum(p.numel() for p in m.parameters())  # noqa: E731
+    assert n(asym.encoder) == n(sym.encoder) and n(asym.decoder) > 2 * n(sym.decoder)
+    # configs saved before the option existed load unchanged (decoder = mirror of the encoder)
+    old = {k: v for k, v in dataclasses.asdict(VAEConfig(**base)).items() if not k.startswith("decoder_")}
+    assert n(VAE(VAEConfig(**old)).decoder) == n(sym.decoder)

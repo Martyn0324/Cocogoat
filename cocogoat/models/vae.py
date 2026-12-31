@@ -48,6 +48,10 @@ class VAEConfig:
     kernel: int = 7
     logvar_min: float = -20.0
     logvar_max: float = 4.0
+    # Asymmetric VAE: decoder widths / depths per level (None = same as the encoder). Same number of levels, so
+    # the latent space is unchanged; only decoding capacity grows (the generator and world model never see it).
+    decoder_channels: tuple | None = None
+    decoder_blocks: tuple | None = None
 
     @property
     def downsample(self) -> int:
@@ -101,7 +105,8 @@ class Encoder(nn.Module):
 class Decoder(nn.Module):
     def __init__(self, cfg: VAEConfig):
         super().__init__()
-        ch, nb = cfg.channels, cfg.blocks
+        ch, nb = cfg.decoder_channels or cfg.channels, cfg.decoder_blocks or cfg.blocks
+        assert len(ch) == len(nb) == len(cfg.channels), "decoder needs one width and depth per encoder level"
         self.inp = nn.Conv2d(cfg.latent_channels, ch[-1], 3, padding=1)
         self.mid = _Mid(ch[-1], cfg)
         self.levels = nn.ModuleList()

@@ -171,6 +171,34 @@ def frames_to_segments(frames: np.ndarray, test_fraction: float = 0.1) -> tuple[
     return seg, train, cuts
 
 
+def validation_block(seg: np.ndarray, train_mask: np.ndarray, cuts: np.ndarray,
+                     fraction: float) -> tuple[np.ndarray, np.ndarray]:
+    """A validation block cut from the end of the training frames (``train_mask`` is a prefix).
+
+    The block covers about ``fraction`` of all frames. It ends at the last scene cut before the train/test split,
+    so validation shares no shot with the test frames (the shot that straddles the split keeps its first frames in
+    training, as before), and it starts at the scene cut nearest to the requested size, so it shares no shot with
+    training. Without a cut to align to, it is a plain block of the requested size ending at the split.
+
+    Returns (segment ids, validation mask). Segment ids are offset so that no clip joins frames across the block's
+    edges (the training frames on its two sides become neighbours in a training ClipBank).
+    """
+    n = len(train_mask)
+    split = int(train_mask.sum())
+    want = int(round(n * fraction))
+    val = np.zeros(n, dtype=bool)
+    if want <= 0 or split <= 1:
+        return seg, val
+    before = cuts[(cuts > 0) & (cuts <= split)]
+    v1 = int(before.max()) if len(before) else split
+    starts = cuts[(cuts > 0) & (cuts < v1)]
+    v0 = int(starts[np.argmin(np.abs(starts - (v1 - want)))]) if len(starts) else max(1, v1 - want)
+    idx = np.arange(n)
+    val[(idx >= v0) & (idx < v1)] = True
+    seg = seg + np.where(val, 3 * 10 ** 6, 0) + np.where((idx >= v1) & train_mask, 2 * 10 ** 6, 0)
+    return seg, val
+
+
 def resize_frames_gpu(frames_uint8: torch.Tensor, res: int) -> torch.Tensor:
     """(N,3,H,W) uint8 -> (N,3,res,res) uint8 (antialiased)."""
     x = F.interpolate(frames_uint8.float(), size=(res, res), mode="bicubic", antialias=True, align_corners=False)
