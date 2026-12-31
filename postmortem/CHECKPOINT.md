@@ -127,6 +127,13 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   with seams.json (cells 8, 4, 2), stops each at 2000. Question: does the f4 result (resize sharper, no seams)
   transfer to f8, the latent shape Tasks 3 and 5 use? Compare psnr/lpips/fd at equal steps (compute differs
   by the decoder's up-sampling cost: see vae_cost.py --up) and the seam ratios.
+- PREPARED, NOT COMMITTED (patch $S/task3_crop.patch and `git stash` "task3-crop-prepared"; tests pass, a mutation to
+  0 is caught): Task 3 `_vae_stage_defaults()` gets `c.vae_crop = 32` (comment: ~3x fewer FLOPs over the schedule,
+  vae_cost.py --task 3: 7.0 / 13.8 vs 28.2 / 38.0 GFLOPs per image before / after the critic), smoke_config
+  `cfg.vae_stage.vae_crop = _vae_stage_defaults().vae_crop`, and test_task3_smoke_run_goes_end_to_end records
+  t2.random_crops sizes and asserts {(64, 32)}. Apply (`git stash pop`) only if V8_crop beats V8_res at equal
+  compute (4000 vs 1000, 7000 vs 2000); then report Task 3 root cause 2(e), results row 3, run plan step 2,
+  notebook 03 + write-up, evidence. Otherwise `git stash drop` and record the result.
 - t3/V8_crop (V8_res's args + --crop 32 --steps 12000): $S/v8crop_watch.sh (log $S/v8crop_watch.log; in
   relaunch.sh) starts it with the V8 arms, snapshots 4000/7000 (seams.json), stops at 7000. FLOP-matched to
   V8_res: crop 4000 = V8_res 1000 (1.00x), crop 7000 = V8_res 2000 (0.95x). Question: Task 3's VAE (f8, 64 px)
