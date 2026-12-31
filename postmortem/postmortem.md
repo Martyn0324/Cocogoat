@@ -326,10 +326,20 @@ own backward pass, which any trainer pays. Remaining levers, in order of size:
 look better than the VAE's reconstructions: rFID 51 at 256 px, blur, and seams at latent-cell rows. The VAE got
 7.5k steps (1.5 h); Task 3's needed 39.5k to lose its seams.
 1. Longer VAE budget (run plan step 3). Seams: `VAEConfig.up = "resize"` if its A/B confirms it (running).
-2. *Proposal:* train the VAE on 128 px random crops of the 256 px frames: 4x fewer FLOPs per image, so ~4x more
-   steps per hour (the encoder and decoder are convolutional; the attention at the lowest resolution would see
-   16x16 instead of 32x32 tokens, a mismatch to check). Needs a crop option in train_vae and a bench A/B at equal
-   compute.
+2. Train the VAE on 128 px random crops of the 256 px frames: ~4x cheaper steps, so ~4x more steps per hour.
+   *Measured* (`bench/vae_cost.py`, per 256 px image and step, critic on): 895 GFLOPs, of which the VAE's own
+   forward and backward is 71%, LPIPS-VGG 13%, the EQ term 7% and the critic 9%. So the VAE's convolutions are
+   the cost, and every part scales with the pixel count. The encoder and decoder are ConvNeXt blocks with
+   per-pixel LayerNorm, so nothing but the one attention block at the lowest resolution depends on the image
+   size (it would see 16x16 instead of 32x32 tokens: the mismatch to check). *Built and tested*:
+   `Task2Config.vae_crop` (default 0 = whole frames; the critic is built at the crop size; evaluation, samples
+   and latent statistics use whole frames). The A/B at equal compute is running (32 px crops of the 64 px bench
+   images with 4x the steps, against V0).
+   Also *measured*, unexplained: on Colab the critic's start lowered the rate from 1.83 to 1.27 it/s (+44% time
+   per step) while adding ~10% of the FLOPs, so the critic step runs far below the GPU's efficiency for the
+   VAE's convolutions. Candidates (not checked): the double-backward-safe attention in the critic (no fused
+   kernel), DiffAugment's memory-bound ops, the R1/R2 pass. A `torch.profiler` trace of a few steps on Colab
+   would tell.
 3. *Proposal:* train the SR on decoded frames (input: decode(encode(real 256 px frame)), target: the real
    1024 px frame). In Task 5 the SR only ever sees decoder outputs, with the decoder's blur and seams; Task 4's
    SR is trained on blurred, downsampled real frames instead. Training on the degradation the model will meet is

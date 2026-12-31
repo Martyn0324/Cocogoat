@@ -217,3 +217,14 @@ gamma rests on the Colab divergence (Task 3 image critic) plus these critic-heal
 - LR body (12 blocks at 256 px) 72.8 (25.5%) + body_out 10.9 (3.8%); up1 conv 29.0 (10.1%); 2 refine blocks at
   512 px 18.4 (6.4%); up2 conv (3x3, 64 -> 4x64 channels at 512 px) 77.3 (27.0%); 2 refine blocks at 1024 px 73.6
   (25.7%); output conv 3.6 (1.3%). The last x2 stage is 54% of the SR; the 12 low-resolution blocks are 29%.
+
+## VAE training-step cost at 256 px (bench/vae_cost.py, Task 5's VAE stage config, batch 2, 1 CPU thread)
+Matmul/conv FLOPs per image (forward + backward; torch's flop formulas), weighted by how often each part runs:
+- before the critic starts: 814.5 GFLOP. VAE fwd+bwd 631.9 (77.6%), LPIPS-VGG(x_rec, x) 120.3 (14.8%), EQ term
+  124.5 x 0.5 (7.6%). CPU time 8.09 s per image: 75.9% / 16.9% / 7.2%.
+- critic on: 894.9 GFLOP. VAE 70.6%, LPIPS 13.4%, EQ 7.0%, G adversarial pass 11.1 GFLOP (1.2%), critic step
+  63.6 GFLOP x 0.75 (5.3%), critic step with R1/R2 86.2 GFLOP x 0.25 (2.4%). CPU time 9.24 s: the critic parts
+  12.5%.
+- Colab rates (Task 5 log): 1.83 it/s before the critic, 1.27 it/s after, at batch 32: 26.1 TFLOP per step x
+  1.83 = ~48 TFLOP/s of convolution math before; the critic adds ~10% of the FLOPs but ~44% of the time.
+

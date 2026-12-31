@@ -738,3 +738,32 @@ def test_task5_row_view_fills_the_sr_bank_chunk_by_chunk():
     assert rec.reads and max(rec.reads) <= 4, rec.reads  # never the whole set at once
     assert np.array_equal(np.asarray(view[-n_val:]), arr[idx[-n_val:]])
     assert np.array_equal(view[np.array([0, 5])], arr[idx[[0, 5]]]) and np.array_equal(view[1], arr[idx[1]])
+
+
+def test_vae_crop_training_feeds_crops_to_the_vae_and_its_critic(tmp_path, monkeypatch):
+    """Task2Config.vae_crop: the VAE trains on random crops and its critic is built at the crop size; evaluation,
+    the sample grids and the latent statistics still see whole frames (under no_grad, so not recorded here)."""
+    import cocogoat.tasks.task2_world as t2
+    from cocogoat.models.gan2d import Discriminator
+    from cocogoat.models.vae import VAE
+
+    seen = {"vae": set(), "D": set()}
+    vae_fwd, d_fwd = VAE.forward, Discriminator.forward
+
+    def vae_rec(self, x, *a, **k):
+        if torch.is_grad_enabled():
+            seen["vae"].add(tuple(x.shape[-2:]))
+        return vae_fwd(self, x, *a, **k)
+
+    def d_rec(self, x, *a, **k):
+        seen["D"].add(tuple(x.shape[-2:]))
+        return d_fwd(self, x, *a, **k)
+
+    monkeypatch.setattr(VAE, "forward", vae_rec)
+    monkeypatch.setattr(Discriminator, "forward", d_rec)
+    cfg = t2.smoke_config(t2.Task2Config())
+    cfg.run_root, cfg.dataset, cfg.device, cfg.stage = str(tmp_path), "mmnist", "cpu", "vae"
+    cfg.vae_crop = 32
+    t2.run(cfg)
+    assert seen["vae"] == {(32, 32)} and seen["D"] == {(32, 32)}, seen
+    assert list(tmp_path.rglob("vae.pt"))  # the stage finished and saved the VAE

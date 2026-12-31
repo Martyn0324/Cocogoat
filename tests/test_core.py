@@ -217,3 +217,19 @@ def test_task3_holds_r1_r2_weights_constant():
     cfg = Task3Config()
     assert cfg.gamma_img[0] == cfg.gamma_img[1] == 2.0
     assert cfg.gamma_lat[0] == cfg.gamma_lat[1] == 1.0
+
+
+def test_random_crops_are_independent_windows_of_each_sample():
+    from cocogoat.data.augment import crops_at, random_crops
+
+    x = torch.randn(6, 3, 12, 10)
+    oy, ox = torch.tensor([0, 1, 4, 2, 0, 6]), torch.tensor([0, 3, 0, 4, 2, 4])
+    ref = torch.stack([x[i, :, oy[i]:oy[i] + 6, ox[i]:ox[i] + 6] for i in range(len(x))])
+    assert torch.equal(crops_at(x, oy, ox, 6), ref)
+    torch.manual_seed(0)
+    c = random_crops(x, 6)
+    assert c.shape == (6, 3, 6, 6) and c.is_contiguous()
+    for i in range(len(x)):  # each crop is a window of its own sample
+        wins = x[i].unfold(1, 6, 1).unfold(2, 6, 1)  # 3, 7, 5, 6, 6
+        assert (wins == c[i][:, None, None]).flatten(3).all(-1).all(0).any()
+    assert random_crops(x, 0) is x and random_crops(x, 12) is x

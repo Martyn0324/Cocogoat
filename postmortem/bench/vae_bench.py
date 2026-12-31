@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from gan_bench import PixelCritic, features, frechet  # noqa: E402
 
+from cocogoat.data.augment import random_crops  # noqa: E402
 from cocogoat.losses.gan import rpgan_g_loss  # noqa: E402
 from cocogoat.losses.perceptual import PerceptualLoss  # noqa: E402
 from cocogoat.metrics.video import psnr  # noqa: E402
@@ -65,6 +66,9 @@ def main():
     ap.add_argument("--eval_every", type=int, default=1000)
     ap.add_argument("--threads", type=int, default=1)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--crop", type=int, default=0,
+                    help="train on independent random crops of this size (0 = whole images; the critic is built at "
+                         "the crop size, from the same per-resolution widths); evaluation always uses whole images")
     args = ap.parse_args()
 
     torch.set_num_threads(args.threads)
@@ -99,7 +103,7 @@ def main():
                      decoder_channels=tup(args.dec_channels), decoder_blocks=tup(args.dec_blocks), up=args.up)
     vae = VAE(vcfg)
     dch = {args.res >> i: min(32 << i, 128) for i in range(5) if (args.res >> i) >= 4}
-    D = Discriminator(DiscriminatorConfig(resolution=args.res, channels=dch, blocks=1, attn_res=(),
+    D = Discriminator(DiscriminatorConfig(resolution=args.crop or args.res, channels=dch, blocks=1, attn_res=(),
                                           expansion=2.0, mbstd_group=4))
     lp = PerceptualLoss("cpu")
     print(f"VAE {count_params(vae) / 1e6:.2f}M f{vcfg.downsample} latent {args.latent}x{args.res // vcfg.downsample}^2 "
@@ -152,6 +156,7 @@ def main():
         xb = x_train[torch.randint(0, len(x_train), (args.batch,))]
         flip = torch.rand(args.batch) < 0.5
         xb = torch.where(flip[:, None, None, None], xb.flip(3), xb)
+        xb = random_crops(xb, args.crop)
         x_rec, mean, logvar, z = vae(xb)
         rec_l1 = (xb - x_rec).abs().mean()
         lpv = lp(x_rec, xb)

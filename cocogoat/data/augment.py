@@ -89,3 +89,25 @@ def diff_augment(x: torch.Tensor, policy: str = "color,translation,cutout", p: f
         return aug
     keep = (torch.rand(x.size(0), 1, 1, 1, device=x.device) >= p).to(x.dtype)
     return keep * x + (1 - keep) * aug
+
+
+def crops_at(x: torch.Tensor, oy: torch.Tensor, ox: torch.Tensor, size: int) -> torch.Tensor:
+    """Crop sample i of NCHW ``x`` at row ``oy[i]``, column ``ox[i]`` to size x size, in one gather."""
+    ar = torch.arange(size, device=x.device)
+    rows, cols = (oy[:, None] + ar)[:, :, None], (ox[:, None] + ar)[:, None, :]
+    bi = torch.arange(x.size(0), device=x.device)[:, None, None]
+    return x.permute(0, 2, 3, 1)[bi, rows, cols].permute(0, 3, 1, 2).contiguous()
+
+
+def random_crops(x: torch.Tensor, size: int) -> torch.Tensor:
+    """An independent random size x size crop of each NCHW sample; ``size`` 0 (or the full size) returns ``x``.
+
+    For training a fully convolutional autoencoder on crops: its convolutions and per-pixel norms do not depend on
+    the image size, so the cost per sample falls with the crop's pixel count (4x for half the side)."""
+    h, w = x.shape[-2:]
+    if size <= 0 or (size >= h and size >= w):
+        return x
+    assert size <= min(h, w), (size, x.shape)
+    oy = torch.randint(0, h - size + 1, (x.size(0),), device=x.device)
+    ox = torch.randint(0, w - size + 1, (x.size(0),), device=x.device)
+    return crops_at(x, oy, ox, size)

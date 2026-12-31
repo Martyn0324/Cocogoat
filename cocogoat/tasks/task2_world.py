@@ -25,6 +25,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from cocogoat.data.augment import random_crops
 from cocogoat.data.images import load_array_images
 from cocogoat.data.video import (
     ClipBank,
@@ -102,6 +103,12 @@ class Task2Config:
     adv_weight: float = 0.1
     adv_start: float = 0.35                 # fraction of the budget
     vae_gamma: float = 0.5
+    # Train the VAE and its critic on independent random crops of this size (0 = whole frames). The VAE is fully
+    # convolutional (ConvNeXt blocks, per-pixel LayerNorm; one attention block at the latent resolution), so a
+    # step on half-side crops costs about a quarter (postmortem/bench/vae_cost.py). Evaluation, sample grids and
+    # the latent statistics still use whole frames. Set it before the stage starts (the critic's shape depends on
+    # it). A multiple of twice the VAE's downsampling factor (the EQ term halves the latent).
+    vae_crop: int = 0
     vae_D: DiscriminatorConfig = field(default_factory=lambda: DiscriminatorConfig(
         channels={64: 64, 32: 128, 16: 256, 8: 256, 4: 256}, blocks=1, attn_res=(8,)))
     # world model
@@ -240,7 +247,10 @@ def train_vae(cfg: Task2Config, train: ClipBank, test: ClipBank, device: torch.d
         from cocogoat.losses.perceptual import PerceptualLoss
 
         vae = VAE(cfg.vae).to(device)
-        cfg.vae_D.resolution = cfg.resolution
+        if cfg.vae_crop:
+            assert cfg.vae_crop <= cfg.resolution and cfg.vae_crop % (2 * cfg.vae.downsample) == 0, \
+                (cfg.vae_crop, cfg.resolution, cfg.vae.downsample)
+        cfg.vae_D.resolution = cfg.vae_crop or cfg.resolution
         D = Discriminator(cfg.vae_D).to(device)
         rd.print(f"VAE params {count_params(vae) / 1e6:.2f}M, D params {count_params(D) / 1e6:.2f}M")
         lpips = PerceptualLoss(device, random_weights=cfg.metrics == "random")
@@ -286,7 +296,7 @@ def train_vae(cfg: Task2Config, train: ClipBank, test: ClipBank, device: torch.d
             lr = cosine_interp(*cfg.vae_lr, progress)
             set_optimizer_hparams(opt, lr=lr)
             set_optimizer_hparams(opt_D, lr=lr)
-            x = train.sample_frames(cfg.vae_batch)
+            x = random_crops(train.sample_frames(cfg.vae_batch), cfg.vae_crop)
             with autocast(device, cfg.amp):
                 x_rec, mean, logvar, z = vae(x)
             x_rec = x_rec.float()
