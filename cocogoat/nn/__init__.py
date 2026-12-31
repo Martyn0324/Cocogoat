@@ -6,6 +6,7 @@ from .layers import (  # noqa: F401
     LayerNorm2d,
     ResidualDown,
     ResidualUp,
+    ResizeUp,
     DownStage,
     InvertedBottleneck,
     MinibatchStd,

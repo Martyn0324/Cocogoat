@@ -429,3 +429,33 @@ class ResidualUp(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         shortcut = x.repeat_interleave(self.repeats, dim=1)
         return F.pixel_shuffle(self.proj(x) + shortcut, self.factor)
+
+
+class ResizeUp(nn.Module):
+    """Nearest-neighbour up-sampling -> 3x3 conv, plus a parameter-free shortcut (channel-group mean of the
+    up-sampled map, or channel repeat when widening).
+
+    ResidualUp (1x1 conv + pixel shuffle) computes each output pixel of a 2x2 block with its own weights from one
+    input pixel, so its output has a 2x2-periodic pattern that the next layers must learn to cancel; stacked,
+    the pattern has the period of a latent cell. Here every output pixel uses the same kernel, so a spatially
+    constant input gives a constant output away from the borders (resize-convolution; Odena et al.,
+    "Deconvolution and Checkerboard Artifacts", Distill 2016). The latent-diffusion VAE decoder up-samples the
+    same way (nearest x2, then a 3x3 conv). Cost: a 3x3 conv at the output resolution, ~9x the 1x1 projection.
+    """
+
+    def __init__(self, cin: int, cout: int, factor: int = 2):
+        super().__init__()
+        assert cin % cout == 0 or cout % cin == 0, f"{cin} -> {cout}: one width must divide the other"
+        self.factor, self.cin, self.cout = factor, cin, cout
+        self.conv = nn.Conv2d(cin, cout, 3, padding=1)
+        nn.init.xavier_uniform_(self.conv.weight, gain=0.5)
+        nn.init.zeros_(self.conv.bias)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        u = F.interpolate(x, scale_factor=self.factor, mode="nearest")
+        b, _, h, w = u.shape
+        if self.cin >= self.cout:
+            shortcut = u.view(b, self.cout, self.cin // self.cout, h, w).mean(dim=2)
+        else:
+            shortcut = u.repeat_interleave(self.cout // self.cin, dim=1)
+        return self.conv(u) + shortcut

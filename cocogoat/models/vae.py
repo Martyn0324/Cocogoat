@@ -4,6 +4,7 @@ Encoder:  conv3x3 stem -> [ConvNeXt blocks -> ResidualDown(PixelUnshuffle)] x L 
           (ConvNeXt + multi-head self-attention) -> LN -> 1x1 -> (mean, logvar)
 Decoder:  mirror, with ResidualUp(PixelShuffle).  The down/up blocks carry DC-AE style
           parameter-free space<->channel shortcuts, so the high-compression path is easy to optimise.
+          Option up="resize": nearest-neighbour + 3x3 conv up-sampling (ResizeUp), no sub-pixel weights.
 
 The VAE is deliberately 2D / per-frame (no temporal convolutions): all dynamics live in
 the world model, as in the ViVAE design notes.
@@ -21,7 +22,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from cocogoat.nn import ConvNeXtBlock, LayerNorm2d, ResidualDown, ResidualUp, SelfAttention2d, run_block
+from cocogoat.nn import ConvNeXtBlock, LayerNorm2d, ResidualDown, ResidualUp, ResizeUp, SelfAttention2d, run_block
 
 
 # Bulk no-grad encode/decode passes (latent statistics, evaluation, encoding whole clips) are split so that one
@@ -52,6 +53,9 @@ class VAEConfig:
     # the latent space is unchanged; only decoding capacity grows (the generator and world model never see it).
     decoder_channels: tuple | None = None
     decoder_blocks: tuple | None = None
+    # Decoder up-sampler: "subpixel" (ResidualUp: 1x1 conv + pixel shuffle, DC-AE shortcut) or "resize"
+    # (ResizeUp: nearest x2 + 3x3 conv, no sub-pixel weights; see ResizeUp for the seam argument).
+    up: str = "subpixel"
 
     @property
     def downsample(self) -> int:
@@ -107,6 +111,8 @@ class Decoder(nn.Module):
         super().__init__()
         ch, nb = cfg.decoder_channels or cfg.channels, cfg.decoder_blocks or cfg.blocks
         assert len(ch) == len(nb) == len(cfg.channels), "decoder needs one width and depth per encoder level"
+        assert cfg.up in ("subpixel", "resize"), f"unknown up-sampler {cfg.up!r}"
+        up = ResizeUp if cfg.up == "resize" else ResidualUp
         self.inp = nn.Conv2d(cfg.latent_channels, ch[-1], 3, padding=1)
         self.mid = _Mid(ch[-1], cfg)
         self.levels = nn.ModuleList()
@@ -115,7 +121,7 @@ class Decoder(nn.Module):
             self.levels.append(nn.ModuleList([ConvNeXtBlock(ch[i], cfg.expansion, cfg.kernel)
                                               for _ in range(nb[i] + 1)]))
             if i > 0:
-                self.ups.append(ResidualUp(ch[i], ch[i - 1]))
+                self.ups.append(up(ch[i], ch[i - 1]))
         self.norm = LayerNorm2d(ch[0])
         self.out = nn.Conv2d(ch[0], cfg.in_channels, 3, padding=1)
         self.grad_checkpoint = False  # recompute block activations in backward (decoding with grad)

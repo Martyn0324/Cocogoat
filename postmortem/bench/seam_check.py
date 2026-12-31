@@ -19,7 +19,8 @@ def load(path: Path):
     split = lambda s: tuple(int(v) for v in s.split(",")) if s else None  # noqa: E731
     cfg = VAEConfig(latent_channels=args["latent"], channels=split(args["channels"]), blocks=split(args["blocks"]),
                     mid_blocks=1, attn=bool(args["attn"]), heads=4, expansion=args["expansion"], kernel=args["kernel"],
-                    decoder_channels=split(args.get("dec_channels")), decoder_blocks=split(args.get("dec_blocks")))
+                    decoder_channels=split(args.get("dec_channels")), decoder_blocks=split(args.get("dec_blocks")),
+                    up=args.get("up", "subpixel"))
     vae = VAE(cfg)
     vae.load_state_dict(st["vae"])
     return vae.eval(), args, st.get("step")

@@ -481,3 +481,74 @@ def test_asymmetric_vae_widens_only_the_decoder():
     # configs saved before the option existed load unchanged (decoder = mirror of the encoder)
     old = {k: v for k, v in dataclasses.asdict(VAEConfig(**base)).items() if not k.startswith("decoder_")}
     assert n(VAE(VAEConfig(**old)).decoder) == n(sym.decoder)
+
+
+def test_resize_up_has_no_sub_pixel_pattern_and_keeps_the_latent_space():
+    from cocogoat.nn import ResidualUp, ResizeUp
+
+    torch.manual_seed(0)
+    x = torch.ones(1, 32, 8, 8) * torch.randn(1, 32, 1, 1)  # spatially constant input
+    inner = (slice(None), slice(None), slice(2, -2), slice(2, -2))  # away from the zero-padded borders
+    assert ResizeUp(32, 16)(x)[inner].std(dim=(2, 3)).max() < 1e-5  # constant in, constant out
+    assert ResidualUp(32, 16)(x)[inner].std(dim=(2, 3)).max() > 1e-2  # sub-pixel weights: 2x2-periodic output
+    up = ResizeUp(32, 16)
+    torch.nn.init.zeros_(up.conv.weight)
+    y = torch.randn(2, 32, 4, 4)
+    ref = torch.nn.functional.interpolate(y, scale_factor=2, mode="nearest").view(2, 16, 2, 8, 8).mean(2)
+    assert torch.allclose(up(y), ref)  # shortcut: channel-group mean of the nearest-neighbour up-sampled map
+    assert ResizeUp(16, 32)(y[:, :16]).shape == (2, 32, 8, 8)
+    base = dict(channels=(16, 16, 32), blocks=(1, 1, 1), mid_blocks=1, heads=2, expansion=2.0, latent_channels=8)
+    vae = VAE(VAEConfig(**base, up="resize"))
+    xi = torch.rand(2, 3, 32, 32) * 2 - 1
+    rec, _, _, z = vae(xi)
+    assert rec.shape == xi.shape and z.shape == (2, 8, 8, 8)  # same latent space as the default decoder
+    assert sum(isinstance(m, ResizeUp) for m in vae.decoder.modules()) == 2
+    assert VAEConfig(**base).up == "subpixel"  # configs saved before the option existed load unchanged
+
+
+def test_cached_rollout_matches_the_full_recompute_with_fewer_flops():
+    from torch.utils.flop_counter import FlopCounterMode
+
+    def recompute(wm, ctx, steps, c, noise):  # what rollout() does while the sequence fits the window
+        seq, preds = ctx, []
+        for _ in range(steps):
+            nxt = wm(seq, c, noise=None if noise is None else noise[:, :seq.shape[1]])[:, -1:]
+            preds.append(nxt)
+            seq = torch.cat([seq, nxt], dim=1)
+        return torch.cat(preds, dim=1)
+
+    # learned positions; conditioning + per-frame noise; rotary positions with a sliding window past max_frames
+    for rope, window, cond_dim, noise_dim, steps in [(False, 0, 0, 0, 4), (False, 0, 8, 4, 4), (True, 3, 0, 0, 6)]:
+        torch.manual_seed(0)
+        wm = WorldModel(WorldModelConfig(latent_channels=4, latent_size=4, patch=2, dim=32, depth=2, heads=2,
+                                         max_frames=7, cond_dim=cond_dim, noise_dim=noise_dim, rope_time=rope,
+                                         time_window=window))
+        with torch.no_grad():  # move off the zero-initialised head and gates, which would hide any mismatch
+            for p in wm.parameters():
+                p.add_(torch.randn_like(p) * 0.1)
+        ctx = torch.randn(2, 4, 4, 4, 4)
+        c = torch.randn(2, cond_dim) if cond_dim else None
+        noise = torch.randn(2, 4 + steps - 1, wm.n_tokens, noise_dim) if noise_dim else None
+        ref = recompute(wm, ctx, steps, c, noise)
+        out = wm.rollout_cached(ctx, steps, c, noise)
+        assert torch.allclose(out, ref, atol=1e-5), (rope, window, float((out - ref).abs().max()))
+        # gradients through the rollout (training uses it with grad), with and without block checkpointing
+        ref.square().sum().backward()
+        g_ref = {n: p.grad.clone() for n, p in wm.named_parameters() if p.grad is not None}
+        for ck in (False, True):
+            wm.zero_grad(set_to_none=True)
+            wm.grad_checkpoint = ck
+            wm.rollout_cached(ctx, steps, c, noise).square().sum().backward()
+            g = {n: p.grad for n, p in wm.named_parameters() if p.grad is not None}
+            assert g.keys() == g_ref.keys()
+            for n in g:  # float32 sums in another order: compare relative to the gradient's size
+                err = float((g[n] - g_ref[n]).norm() / g_ref[n].norm().clamp(min=1e-12))
+                assert err < 1e-5, (rope, ck, n, err)
+        wm.grad_checkpoint = False
+        with torch.no_grad():
+            with FlopCounterMode(display=False) as full:
+                recompute(wm, ctx, steps, c, noise)
+            with FlopCounterMode(display=False) as cached:
+                wm.rollout_cached(ctx, steps, c, noise)
+        frames_full = sum(range(4, 4 + steps))  # 4 + 5 + ... frame-passes
+        assert cached.get_total_flops() < 1.2 * (4 + steps - 1) / frames_full * full.get_total_flops()

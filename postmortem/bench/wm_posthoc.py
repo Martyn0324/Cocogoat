@@ -63,6 +63,7 @@ def main():
     ap.add_argument("--threads", type=int, default=1)
     a = ap.parse_args()
     torch.set_num_threads(a.threads)
+    torch.set_grad_enabled(False)  # evaluation only (the teacher-forced pass would otherwise keep its graphs)
     dig_te = load_mnist_digits(a.mnist, False)
     for run in map(Path, a.runs):
         args = json.loads((run / "args.json").read_text())

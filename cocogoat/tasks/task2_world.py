@@ -491,7 +491,7 @@ def world_model_loss(cfg: Task2Config, wm: WorldModel, z: torch.Tensor, z_in: to
     with autocast(device, cfg.amp):
         pred = wm(z_in[:, :-1]).float()
     loss_tf = F.mse_loss(pred, z[:, 1:])
-    loss, stats = loss_tf, {"tf_mse": float(loss_tf)}
+    loss, stats = loss_tf, {"tf_mse": float(loss_tf.detach())}
     if cfg.rollout_k > 0 and cfg.rollout_weight > 0:
         br = max(1, int(z.shape[0] * cfg.rollout_fraction))
         k = cfg.rollout_k
@@ -503,7 +503,7 @@ def world_model_loss(cfg: Task2Config, wm: WorldModel, z: torch.Tensor, z_in: to
                 seq = torch.cat([seq, nxt], dim=1)
         loss_ro = F.mse_loss(torch.cat(preds, 1), z[:br, cfg.clip_len - k:])
         loss = loss + cfg.rollout_weight * loss_ro
-        stats["rollout_mse"] = float(loss_ro)
+        stats["rollout_mse"] = float(loss_ro.detach())
     return loss, stats
 
 

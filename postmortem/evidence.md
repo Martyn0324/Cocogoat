@@ -118,3 +118,29 @@ gamma rests on the Colab divergence (Task 3 image critic) plus these critic-heal
   steps at the end, LR already at its 2e-5 floor. VAE critic wins (d_loss 0.73 -> 0.016-0.035, gap 4-4.6).
   Holdout: PSNR 25.73, LPIPS 0.187, rFID 51.2, seams 0.947/1.339. Reading: undertrained (5x fewer steps than
   Task 3's VAE), and the bench shows row seams of the same size early in training.
+
+## SR bench (bench/sr_bench.py, 16 -> 64 px, SRNet 1.09M, default degradation; 2026-12-31)
+- step 1000: PSNR 18.25 (bicubic 18.06), LPIPS 0.228 (bicubic 0.442); train L1 0.177, LPIPS term 0.26. Stopped
+  after this evaluation to free a core. Same pattern as Colab: small PSNR gain, LPIPS roughly halved (L1 + LPIPS
+  loss trades PSNR for perceptual similarity).
+
+## Task 2 proxy post-hoc (bench/wm_posthoc.py; 256 test sequences, same target frames per context)
+- P2048 (2.45M params, 2048 train sequences): t+1 latent MSE at context 42: absolute positions (Colab) 0.525 vs
+  trained 15-frame window 0.490 (+7.2%); context 64: 0.509 vs 0.473 (+7.5%); context 16: 0.484 vs 0.476; copy
+  0.95-0.98. 41-step rollouts from 42 frames: window 65 (Colab) t1 0.530 / mean 1.027 vs window 15 t1 0.496 /
+  mean 0.963; copy mean 1.841. The position bug costs ~7% here; Moving MNIST's copy baseline is weak (0.96, vs
+  ~2% of the latent variance on Shelter), so this proxy does not reproduce "worse than copy".
+
+## Task 5 compute per component (bench/task5_cost.py; real Task 5 configs, FlopCounterMode, fp32, per sample)
+- VAE encoder 4.25M / 31.4 GFLOPs; decoder 5.53M / 46.2; G_img 21.6M / 26.0; world model 62.3M: 18.4 GFLOPs per
+  frame in the window (1-frame 18.4 ... 7-frame 128.7, linear); D_lat 16.8M / 3.0; D_img 16.1M / 6.0; D_T 16.8M / 3.0;
+  SR x4 1.09M / 285.9 (measured at 64 -> 256 px and scaled by 16; at 1024 px output its 128-channel activations are
+  ~0.5 GB each in fp32: the first, unscaled attempt was killed by the container's memory limit).
+- Generator forward per training clip: 476.5 GFLOPs, 85% of it the 4 rollout calls (windows of 4, 5, 6, 7 frames:
+  22 frame-passes for 4 new frames; a KV cache would make it 4).
+- Inference per 1024 px video frame (7-frame window): 460.7 GFLOPs: SR 62%, world model 28%, decode 10%.
+- KV-cached rollout (WorldModel.rollout_cached, bench/wm_cache_bench.py): real Task 5 world model, ctx 4 + roll 4,
+  batch 1, CPU fp32, one thread: 404.3 -> 128.8 GFLOPs (3.14x fewer), 5.60 -> 1.92 s (2.9x faster), max |difference|
+  1.7e-6 (weights perturbed off the zero-initialised head). Unit test: outputs (atol 1e-5) and parameter gradients
+  (relative error < 1e-5, with and without block checkpointing) match the full recompute for learned positions,
+  conditioning + per-frame noise, and rotary positions with a sliding window past max_frames.

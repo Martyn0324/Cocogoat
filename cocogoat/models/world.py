@@ -90,6 +90,37 @@ class TokenAttention(nn.Module):
             o = F.scaled_dot_product_attention(q, k, v, is_causal=causal)
         return self.proj(o.transpose(1, 2).reshape(b, n, d))
 
+    def forward_cached(self, x: torch.Tensor, kv: tuple[torch.Tensor, torch.Tensor] | None, window: int = 0,
+                       rope: tuple[torch.Tensor, torch.Tensor] | None = None):
+        """Causal attention for the newest tokens of a sequence whose earlier keys/values are cached.
+
+        x: (B, n_new, D), the tokens at positions t_old..t_old+n_new-1; kv: (k, v) of positions 0..t_old-1, each
+        (B, heads, t_old, hd), after normalisation and rotary embedding (None: t_old = 0); rope: tables for the new
+        positions only. Returns the output for the new tokens and the keys/values of all positions, the same as
+        forward(causal=True, window=window) on the whole sequence would compute for these tokens.
+        """
+        b, n, d = x.shape
+        q, k, v = self.qkv(x).view(b, n, 3, self.heads, self.hd).permute(2, 0, 3, 1, 4)
+        q, k = self.q_norm(q), self.k_norm(k)
+        if rope is not None:
+            q, k = apply_rope(q, *rope), apply_rope(k, *rope)
+        if kv is not None:
+            k, v = torch.cat([kv[0], k], dim=2), torch.cat([kv[1], v], dim=2)
+        t_all = k.shape[2]
+        qi = torch.arange(t_all - n, t_all, device=x.device)[:, None]
+        ki = torch.arange(t_all, device=x.device)[None, :]
+        allowed = ki <= qi
+        if window:
+            allowed = allowed & (qi - ki < window)
+        if self.safe:
+            logits = (q @ k.transpose(-1, -2)) * self.hd ** -0.5
+            o = logits.masked_fill(~allowed, float("-inf")).softmax(-1) @ v
+        elif bool(allowed.all()):  # e.g. one new frame inside the window: no mask (lets fused kernels run)
+            o = F.scaled_dot_product_attention(q, k, v)
+        else:
+            o = F.scaled_dot_product_attention(q, k, v, attn_mask=allowed)
+        return self.proj(o.transpose(1, 2).reshape(b, n, d)), (k, v)
+
 
 def rope_tables(n: int, dim: int, device, base: float = 10000.0) -> tuple[torch.Tensor, torch.Tensor]:
     """cos/sin tables (n, dim) for rotary embeddings over positions 0..n-1 (dim even)."""
@@ -155,7 +186,11 @@ class STBlock(nn.Module):
         return p.view(batch, 9, self.dim).unbind(1)
 
     def forward(self, x: torch.Tensor, c: torch.Tensor | None = None, causal: bool = True, window: int = 0,
-                rope: tuple[torch.Tensor, torch.Tensor] | None = None) -> torch.Tensor:
+                rope: tuple[torch.Tensor, torch.Tensor] | None = None,
+                kv: tuple[torch.Tensor, torch.Tensor] | None = None, return_kv: bool = False):
+        """x: (B,T,N,D). With return_kv, x holds only the newest frames, ``kv`` caches the temporal keys/values of
+        the earlier ones (None at the start), and the block returns (x, kv of all frames); see
+        WorldModel.forward_cached."""
         b, t, n, d = x.shape
         s1, sc1, g1, s2, sc2, g2, s3, sc3, g3 = [m[:, None, None, :] for m in self._mod(c, b)]
         h = self.n1(x) * (1 + sc1) + s1
@@ -163,12 +198,17 @@ class STBlock(nn.Module):
         x = x + (1 + g1) * h if not self.cond_dim else x + g1 * h
         h = self.n2(x) * (1 + sc2) + s2
         h = h.permute(0, 2, 1, 3).reshape(b * n, t, d)
-        h = self.tattn(h, causal=causal, window=window, rope=rope).reshape(b, n, t, d).permute(0, 2, 1, 3)
-        h = self.drop(h)
+        if return_kv:
+            assert causal, "a key/value cache needs causal temporal attention"
+            h, kv = self.tattn.forward_cached(h, kv, window=window, rope=rope)
+        else:
+            h = self.tattn(h, causal=causal, window=window, rope=rope)
+        h = self.drop(h.reshape(b, n, t, d).permute(0, 2, 1, 3))
         x = x + (1 + g2) * h if not self.cond_dim else x + g2 * h
         h = self.n3(x) * (1 + sc3) + s3
         h = self.drop(self.mlp(h))
-        return x + (1 + g3) * h if not self.cond_dim else x + g3 * h
+        x = x + (1 + g3) * h if not self.cond_dim else x + g3 * h
+        return (x, kv) if return_kv else x
 
 
 def ema_memory(z: torch.Tensor, decays: tuple, init: torch.Tensor | None = None) -> torch.Tensor:
@@ -284,4 +324,62 @@ class WorldModel(nn.Module):
             nxt = self.forward(seq[:, -w:], cond, memory=mem_full[:, -w:])[:, -1:]
             preds.append(nxt)
             seq = torch.cat([seq, nxt], dim=1)
+        return torch.cat(preds, dim=1)
+
+    def forward_cached(self, z_new: torch.Tensor, state: dict | None = None, cond: torch.Tensor | None = None,
+                       noise: torch.Tensor | None = None, ltm: tuple[torch.Tensor, torch.Tensor] | None = None):
+        """Incremental forward: predictions for the newest frames, reusing the work done on earlier ones.
+
+        Every layer is causal in time (per-frame spatial attention, causal temporal attention, per-token MLPs,
+        causal EMA memory), so the activations of earlier frames do not change when frames are appended: their
+        temporal keys/values and the EMA state are cached in ``state`` (None at the start). The result equals
+        forward() on the whole sequence, restricted to the new frames, given the same per-frame noise; one call
+        costs a forward over the new frames only, instead of the whole window. Positions are absolute from the
+        first cached frame, so with learned positions the sequence must fit max_frames (no sliding window).
+
+        z_new: (B, t_new, C, H, W). Returns (predictions (B, t_new, C, H, W), new state).
+        """
+        b, t_new, c, h, w = z_new.shape
+        t0 = 0 if state is None else state["t"]
+        assert self.cfg.rope_time or t0 + t_new <= self.cfg.max_frames, \
+            f"{t0 + t_new} frames > max_frames {self.cfg.max_frames}: the cache cannot slide learned positions"
+        k_dec = len(self.cfg.ema_decays)
+        mem = ema_memory(z_new, self.cfg.ema_decays, init=None if state is None else state["mem"])
+        x = self.inp(self.patchify(torch.cat([z_new, mem], dim=2)))
+        x = x + self.pos_s[None, None]
+        rope = None
+        if self.cfg.rope_time:
+            cos, sin = rope_tables(t0 + t_new, self.cfg.dim // self.cfg.heads, z_new.device)
+            rope = (cos[t0:], sin[t0:])
+        else:
+            x = x + self.pos_t[None, t0:t0 + t_new, None]
+        if self.noise_inp is not None:
+            if noise is None:
+                noise = torch.randn(b, t_new, self.n_tokens, self.cfg.noise_dim, device=z_new.device, dtype=x.dtype)
+            x = x + self.noise_inp(noise.to(x.dtype))
+        kv_in = state["kv"] if state is not None else [None] * len(self.blocks)
+        kv_out = []
+        for i, blk in enumerate(self.blocks):
+            x, kv = run_block(blk, x, cond, causal=True, window=self.cfg.time_window, rope=rope, kv=kv_in[i],
+                              return_kv=True, checkpoint=self.grad_checkpoint)
+            kv_out.append(kv)
+            if self.ltm_blocks is not None and ltm is not None and str(i) in self.ltm_blocks:
+                x = self.ltm_blocks[str(i)](x, ltm[0].to(x.dtype), ltm[1])
+        delta = self.unpatchify(self.head(self.norm(x)))
+        out = z_new + delta if self.cfg.residual else delta
+        return out, {"t": t0 + t_new, "kv": kv_out, "mem": mem[:, -1].reshape(b, k_dec, c, h, w)}
+
+    def rollout_cached(self, context: torch.Tensor, steps: int, cond: torch.Tensor | None = None,
+                       noise: torch.Tensor | None = None) -> torch.Tensor:
+        """rollout() for sequences that fit the window (context + steps - 1 <= max_frames, or rotary positions):
+        the same predictions with a key/value cache, i.e. one forward over the context and then one per new
+        frame (a rollout of k steps from c frames costs c + k - 1 frame-passes instead of k*c + k*(k-1)/2).
+        noise: optional (B, context + steps - 1, N, noise_dim), one draw per frame (default: fresh draws)."""
+        t_ctx = context.shape[1]
+        out, state = self.forward_cached(context, None, cond, None if noise is None else noise[:, :t_ctx])
+        preds = [out[:, -1:]]
+        for s in range(1, steps):
+            nz = None if noise is None else noise[:, t_ctx + s - 1:t_ctx + s]
+            out, state = self.forward_cached(preds[-1], state, cond, nz)
+            preds.append(out)
         return torch.cat(preds, dim=1)

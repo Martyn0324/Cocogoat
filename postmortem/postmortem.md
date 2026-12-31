@@ -1,0 +1,237 @@
+# Cocogoat post-mortem: root causes, fixes and expected results
+
+December 2026. This report replaces `postmortem_draft.md`; the raw numbers behind it are in `evidence.md`, and
+the CPU benches that produced the new measurements are in `bench/`.
+
+## How this was done
+
+- Evidence: the metrics, logs and samples each Colab run wrote to Drive (Tasks 1-5 and Task 2.1).
+- Method: one hypothesis at a time, each tested with the smallest experiment that could falsify it, on a 4-core
+  CPU, using the project's own modules. The benches are small (32 px GAN, 64 px VAE, latent GAN, Moving MNIST
+  world model): they can falsify a mechanism or measure its size, but they cannot reproduce everything a
+  multi-hour GPU run does. Where they could not, this report says so.
+- Rules kept: no pre-trained generative models, no distillation, no human evaluation, no checkpoint selection on
+  test data; pre-trained feature networks (Inception, CLIP, VGG/LPIPS, ResNet) only for metrics and labels.
+- Confidence labels: **established** (measured or proven in code), **likely** (fits all evidence, not reproduced
+  end-to-end), **open** (competing explanations, the next run's logs decide).
+
+## Results at a glance
+
+| Task | Colab result | Failure | Most likely root cause | Fix (status) | Expected with the fix |
+|---|---|---|---|---|---|
+| 1. GAN 64 px | Best FID 40.3 (50k) at 8.8k steps; final FID 169 | Within-class mode collapse after ~9k steps | Open: the critic's verdicts turned to noise (pair spread ~7 at zero gap) from ~8.5k steps; the precision and blind-spot mechanisms below are the candidates | fp32 critic head + level/spread logging (done); best checkpoint exported (done); see Task 1 | No collapse if the precision mechanism caused it; otherwise the new logs name the cause. The best checkpoint (FID ~40) is kept either way |
+| 2. VAE + world model | t+1 latent MSE 0.028-0.039, worse than copy-last-frame (0.020) | Predictions worse than not moving | Established: every evaluation prediction used an untrained temporal position. Also memorisation (19M params, 5,130 frames) | Window = trained positions only; validation-chosen checkpoint; dropout option (done, tested) | t+1 error without the position penalty (-7% on the proxy) and at the validation minimum (-9% vs the final model on the proxy); whether that beats copy on Shelter: strong-copy proxy running |
+| 2.1 Long-term memory | No measurable difference | Comparison had no confidence intervals | Same memorisation as Task 2 (rotary time positions, so not the position bug) | Paired bootstrap CIs; validation-chosen checkpoints (done) | A meaningful A/B once the base model beats copy |
+| 3. Latent GAN | FID 64.8 vs reals, 27.2 vs decoded reals; stalled from 11.8k steps | Image critic diverged; decoder floor high | Established: image critic diverged once its R1/R2 weight decayed (gamma 2 -> 0.2). Likely: the VAE decoder (rFID 33) caps FID vs reals | gamma held (done, 0d0b7af); longer VAE budget | Training keeps improving after 12k steps; FID vs decoded reals below 27; FID vs reals limited by the VAE until its decoder improves |
+| 4. 1024 px GAN | FID_1024 11.4 (base 11.06, still falling) | Base still improving at the end; SR only +0.7 dB over bicubic | Established: base stage budget-limited. The SR's small PSNR gain is by design (L1 + LPIPS loss): LPIPS 0.304 -> 0.168 | More base hours (user's budget); no change to the gamma schedules | Lower FID along the observed curve (11.15 -> 11.06 over the last hour: slow gains) |
+| 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32) | Gradient checkpointing, 0.51 GB per clip (done, tested); window fix (done) | Trains at batch 32 in ~16 GB. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling; row seams 1.34) |
+
+## Colab run plan (in this order; the budgets are yours)
+
+1. **Task 2, Shelter.** In Drive, rename `runs/task2/shelter/wm` to `wm_run1`. Run notebook 02 (cell 7). The VAE
+   stage is skipped (already done) and the world model trains from scratch with the fixes. Settings cell:
+   `WM_OVERRIDE = '{"wm": {"dropout": 0.1}}'`. Read `wm/report_best_val.md` (checkpoint chosen on validation, scored on test).
+2. **Task 3.** New `RUN_DIR` (the VAE changes the latent space, so the GAN must be retrained with it). Give the VAE
+   stage the longest budget you can afford (it was still improving after 2 h), then the GAN with the held gamma
+   (default now). Keep the VAE's adversarial weight at 0.1.
+3. **Task 5.** VAE first, with a much longer budget than 1.5 h (it reached 7.5k steps; Task 3's VAE needed 39.5k
+   to lose its seams and stop improving fast). Then the world GAN (gradient checkpointing is on by default).
+4. **Task 1.** Same settings; the run now logs the critic's logit level and pair spread (`logit_mean`,
+   `pair_std`). If it collapses again, a drifting level points at precision (candidate 1); a stable level with a
+   growing spread points at candidates 2-3.
+5. **Task 4.** Only if more base budget is available: the base stage was still improving.
+
+## Task 1: 64 px class-conditional GAN
+
+**Evidence (Colab, 27k steps, batch 256, 45,935 images, 100 CLIP k-means classes).**
+- FID(10k): 79.7 (2.9k) -> 52.8 (5.8k) -> 42.2 (8.8k; 50k FID 40.3) -> 43.7 -> 63.6 -> 98.5 -> 152.5 -> 173
+  -> final 168.7. Recall 0.115 (8.8k) -> 0. In the final grid every class row is one image repeated: the
+  generator stopped using z within each class.
+- From ~8.5k steps the sum of critic and generator losses rose from 1.7 to 5.7 while the mean real-fake logit
+  gap stayed near 0. For RpGAN pairs, a loss sum of 5.7 at zero mean gap means the per-pair differences had a
+  spread of about 7 logits: the critic strongly preferred one image of each pair, at random with respect to
+  which was real. Real and fake images in a pair share the class label (checked in the code), so class offsets
+  cannot produce this.
+
+**Ruled out (tested).** Decaying R1/R2 weight (the run held gamma at 2.0 throughout: a guard fired at step 100);
+lazy regularisation every 8 steps (a toy with Adam reaches the same equilibrium for k = 4, 8, 16); the bf16
+penalty gradient (cosine 0.9995 to fp32 on the real critic); the CUDA-only depthwise path (identical in fp32).
+The 32 px benches (same trainer, critic, schedules and augmentation; unconditional and 100-class) did not
+collapse in 6,000 steps. A 100-class bench on 2,000 images (20 per class, below the regime of candidate 3) with and
+without transitional conditioning is running (`bench/gan_bench.py --transition`).
+
+**Candidates for the root cause (open).**
+1. *Precision.* RpGAN sees only real-fake differences, so nothing anchors the critic's output level, and the
+   Colab runs evaluated the critic head in bf16 (8 significant bits). Once the level drifts, rounding noise grows
+   with it (a level of 1000 gives rounding errors of 1.8 against a signal spread of 2.4). This would explain why
+   the fp32 CPU benches never collapse. Fixed regardless: the head runs in fp32 (ca72dff) and the trainer logs
+   the logit level and the pair spread. The Colab logs did not record the level, so its role is unknown.
+2. *A blind spot for within-class collapse.* The critic's only batch-level diversity signal is the minibatch
+   standard deviation over groups of 4 images, and groups are formed by stride from batches of random classes.
+   With 100 classes, a group almost never holds two images of the same class, so the signal measures variety
+   between classes and cannot see a class collapsing to one image. The bench can group same-class images
+   (`--mbstd_same_class`); this is a candidate fix, not yet shown to matter, because no bench has collapsed.
+3. *Collapse by conditioning* (Shahbazi et al., "Collapse by Conditioning: Training Class-conditional GANs with
+   Limited Data", arXiv 2201.06578): conditional GANs collapse within classes when classes are small (their
+   sets: 20 classes of ~100 images); the fix is to start unconditional and phase the condition in
+   (`G(S(z) + lambda_t E(c))`, critic loss `L_uc + lambda_t L_c` with separate unconditional and class branches).
+   Evidence against it as Task 1's cause: ~460 images per class (above the paper's regime), and Task 3 trained
+   on the same images and labels, with class-conditional generator and critics, without within-class collapse.
+
+**Fix and expected result.** The best checkpoint is exported (G_ema_best.pt, FID 40.3), so the run's best result
+is never lost. With the fp32 head, if (1) caused the collapse the next run trains past 9k steps and its FID keeps
+falling below 40; if it still collapses, the logged level and pair spread distinguish (1) from (2)/(3).
+
+## Task 2 / 2.1: VAE + latent world model
+
+**Evidence (Colab, Shelter, 17.2k steps).** Held-out t+1 latent MSE was 0.028 at the first evaluation (2.1k
+steps) and rose to 0.039. Copying the last frame scores 0.0197, about 2% of the latent variance (latents are
+normalised per channel). Training MSE fell 0.016 -> 0.002. The model is residual with a zero-initialised head, so
+it starts as "copy"; it was worse than copy within the first 2k steps and never recovered. Over the 41-step horizon
+it beat copy on average (0.231-0.254 vs 0.271), because it drifts towards the mean.
+
+**Root cause 1: every evaluation prediction came from an untrained temporal position (established).** Training
+uses 16-frame clips with the loss on outputs 0..14 (the output at the last frame has no target), so the learned
+temporal position embeddings pos_t[15..] never receive a gradient: they stay at their random initialisation,
+shrunk by weight decay. The Colab run set max_frames = eval_context + 1 = 65 and gave the model 42 context frames,
+so each t+1 prediction came from position 41 and the rest of the horizon from positions 42..64. Measured on the
+Moving MNIST proxy (same model code and training step; one trained model scored both ways on the same targets,
+bench/wm_posthoc.py): t+1 MSE after 42 frames 0.525 at absolute positions vs 0.490 with the attention window on
+the trained positions (+7.2%); 41-step rollouts 1.027 vs 0.963 (+6.7%). In absolute terms the penalty is 0.035,
+3.5% of the latent variance: larger than Shelter's entire copy error (2%). A second proxy where copying is a strong
+baseline, as on Shelter (slow sub-pixel camera pans over anime images; copy error 0.023), measures the penalty
+in that regime: running (`bench/wm_pan_bench.py`).
+
+Fix: the model is only given clip_len - 1 frames (training feeds clip[:, :-1]; max_frames = clip_len - 1);
+rollouts slide that window, and older frames reach the model through its EMA memory. Task 5 had the same issue in
+long generations (fixed: max_frames = ctx + roll - 1). Tests:
+test_world_model_is_only_given_temporal_positions_that_training_supervises,
+test_task2_sizes_the_world_model_window_to_the_training_clips. Task 2.1 uses rotary time positions, so this root
+cause does not apply to it.
+
+**Root cause 2: memorisation (established on the proxy; the Colab curve has the same shape).** The Colab model has
+19M parameters for 5,130 training frames (3.7k parameters per frame). The proxy at the same ratio (P32: 32
+sequences x 20 frames, 2.45M parameters) reproduces the curve: held-out error bottoms out early and rises while
+training error keeps falling. Held-out t+1 MSE after 15 frames (copy: 0.95-1.00 on this data):
+
+| Proxy run | Training sequences | Best held-out (step) | Final (3000) | Training (final) |
+|---|---|---|---|---|
+| P2048 | 2048 | 0.479 (3000) | 0.479 | 0.443 |
+| P256 | 256 | 0.508 (2750) | 0.510 | 0.341 |
+| P32 | 32 | 0.663 (750) | 0.730 | 0.041 |
+| P32, dropout 0.1 | 32 | 0.652 (750) | 0.684 | 0.066 |
+| P32, smaller model (dim 96) | 32 | running | | |
+| P32, no x-flip | 32 | running | | |
+
+Data is by far the strongest lever (P32 -> P256 -> P2048). At a fixed data size, choosing the checkpoint on held-out
+data recovers the early minimum (P32: 0.663 vs 0.730 final, -9%), and dropout 0.1 lowers both the minimum and the
+late rise.
+
+Fixes (done, tested): the best checkpoint is chosen on a validation block cut from the end of the training frames,
+on shot boundaries, and reported on the test clips (`wm/report_best_val.md`; the old run chose it on the test
+clips, but its reported metrics came from the final model, so nothing leaked); optional dropout
+(`WorldModelConfig.dropout`).
+
+Also fixed earlier: the copy-last-frame baseline used real pixels (49 dB at t+1, which no latent model can reach,
+since the VAE alone tops out at 30 dB); it now decodes the copied latent with the same VAE. Task 2.1's differences
+were within noise; the comparison now reports paired bootstrap 95% confidence intervals over held-out clips (clip
+noise only: one training run per arm).
+
+## Task 3: latent GAN
+
+**Evidence (Colab, VAE 2 h + GAN 3 h, 15.9k GAN steps).**
+- No collapse: fake latent statistics match the data throughout (mean 0.00, std 1.00, same batch diversity);
+  per-class grids are diverse. The problem is quality.
+- FID vs decoded reals: 56.5 (3.9k) -> 37.3 (7.8k) -> 27.1 (11.8k) -> 28.4 (15.7k): it stopped improving at
+  11.8k steps.
+- Image critic: loss sum 1.6-1.7 until 6k steps, 1.9-2.7 for 6k-10k (gamma_img 0.87 -> 0.45), then 5.5, 10, 16,
+  13, 39, 101 (gamma_img 0.36 -> 0.20, augmentation p 0.50 -> 0.60), with generator-loss spikes of 19.5 and 145:
+  single optimiser steps moved its logits by ~100. The latent critic stayed healthy (gap rising smoothly to 2.5).
+- The image critic compares decoded reals with decoded fakes, so it cannot win by spotting VAE blur (checked).
+- VAE (9.78M params, batch 128): PSNR 25.5, LPIPS 0.096, rFID 33.3 at n = 2000. Its adversarial term starts at
+  35% of the budget and halves throughput (8.1 -> 4.1 it/s); 39.5k steps in 2 h; training LPIPS was still
+  falling at the end (0.0995 at 20k -> 0.076 at 39.5k, learning rate at its floor). The adversarial weight is
+  0.1 times the VQGAN adaptive weight (LDM's KL autoencoders use 0.5); its critic won throughout (d_loss 0.02).
+  The KL term is ~3% of the loss and not a blur source.
+
+**Root causes.**
+1. *Image critic divergence* (established): the stress test on the 32 px bench reproduces its signature only
+   with a low R1/R2 weight (gamma 0.2 doubles the pair spread, grows the features and the logit level, and
+   doubles the overfitting gap); high augmentation alone does none of this. Fixed: gamma held at 2.0 (image) and
+   1.0 (latent) (0d0b7af). A 64 px latent-GAN bench (`bench/lgan_bench.py`, on the bench's f4 VAE) compares the
+   decayed and held schedules from the same start: running.
+2. *The decoder floor* (likely): the best FID vs reals was 63.8 while the decoder alone scores rFID 33.3, so the
+   VAE accounts for a large share of the gap. Levers, in order of evidence: (a) a longer VAE budget (its training
+   LPIPS was still falling with the learning rate at its floor); (b) a wider decoder with the same latent space
+   (`VAEConfig.decoder_channels`; Zhu et al., arXiv 2306.04632); (c) the adversarial weight: 0.5 was not better
+   than 0.1 on the bench (step 2,000: LPIPS 0.214 vs 0.199, PSNR 19.0 vs 19.7, FD 534 vs 564), so it stays at 0.1.
+
+**Expected result.** With the held gamma, the run should keep improving after 12k steps instead of stalling
+(FID vs decoded reals below its 27.1). FID vs reals stays limited by the decoder until the VAE improves.
+
+## Task 4: 1024 px GAN (base 256 px + super-resolution)
+
+**Evidence.** Base stage FID 53.4 (1 h) -> 35.1 -> 22.9 -> 17.4 -> 14.8 -> 12.3 -> 11.15 -> final 11.06: still
+improving at the end of its 7 h. FID_1024 11.4, precision 0.80, recall 0.30, patch FID 25.2. Critic logs (gamma
+pixel 30 -> 3, projection 1 -> 0.1): pixel critic d_loss 0.25-0.4 early and 0.6-1.6 late, no divergence; the
+projection critic wins throughout (d_loss ~0.01, gap 5-7). Super-resolution (SRNet 1.09M params): validation PSNR
+35.29 dB at step 8,073 vs 34.02 for bicubic, 34.4-34.9 once the adversarial term ramps up, final 34.71; LPIPS
+0.167-0.170 (bicubic 0.304); training L1 flat at 0.025-0.033 from step 1k.
+
+**Root causes.** The base stage is budget-limited (established: FID still falling, healthy critics). The pixel
+gamma never drops below 3, so nothing in the logs argues for changing the gamma schedules. The super-resolution stage is not broken: its loss is L1 + LPIPS, which trades PSNR for perceptual
+similarity. The 16 -> 64 px bench (same SRNet and degradation) shows the same pattern at 1k steps: PSNR 18.25 vs
+18.06 for bicubic (+0.2 dB) while LPIPS halves (0.442 -> 0.228); Colab: +0.7 dB, LPIPS 0.304 -> 0.168. What the
+SR stage may lack is robustness to the base generator's own artifacts: it trains on mildly degraded real
+images (blur 0.2-1.2, noise up to 0.04) and runs on generated ones; patch FID 25.2 against FID_1024 11.4 says
+1024 px detail is the weak part. That is a hypothesis (open), not tested here.
+
+**Expected result.** More base hours give lower FID along the observed curve, with slow gains (11.15 -> 11.06 in
+the last hour).
+
+## Task 5: world GAN at 1024 px
+
+**Evidence.** The world-GAN stage ran out of CUDA memory at the first batch, even with one training clip (log:
+95 GB GPU; the user reduced the clips 950 -> 1, which cannot help because the memory is per-batch activations).
+Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seams at latent-cell boundaries
+(row-boundary jumps 1.34x the rest; columns 0.95x; real frames 1.01x).
+
+**Root causes.**
+1. *Out of memory* (established): measured on CPU with a saved-tensor meter on the real configs, per clip in
+   bf16: generator 0.19 GB, world-model rollout 2.25 GB, 256 px decode 0.57 GB, critic 0.12 GB = 3.1 GB (100 GB
+   at batch 32). Each rollout step re-runs the whole window with gradients. Fixed: gradient checkpointing of the
+   world-model and decoder blocks (identical outputs and gradients, tested): 0.51 GB per clip, 16 GB at batch 32.
+2. *The world model's long generations used untrained temporal positions* (established, same bug as Task 2):
+   fixed (window = ctx + roll - 1, the positions training supervises).
+3. *Undertrained VAE* (established): at 256 px it ran 1.3-1.8 it/s and got 7,500 steps in 1.5 h, against 39.5k
+   steps for Task 3's VAE (same architecture, 64 px); training LPIPS was still falling ~0.01 per 500 steps at the
+   end with the learning rate at its floor.
+4. *Seams* (likely an early-training artifact): the up-sampling shortcut (channel repeat, then pixel shuffle)
+   treats rows and columns differently when it halves the channels. Bench VAEs show strong seams early in
+   training, in either direction (rows 1.33x at step 1000 in the current run, matching Task 5's 1.34x), while
+   Task 3's VAE ends nearly clean (1.05/1.07) after 39.5k steps. On the bench the row seams did not fade from step
+   1000 to 2000 (1.33 -> 1.31; columns 1.00 -> 1.14). Candidate structural fix (implemented and unit-tested,
+   `VAEConfig.up = "resize"`): nearest-neighbour + 3x3 conv up-sampling, which has no sub-pixel weights (a constant
+   input gives a constant output). Its bench A/B against the current decoder (same settings and seed) is running.
+
+**Expected result.** The world-GAN stage trains (16 GB at batch 32). The VAE needs several times its 1.5 h at
+256 px; the seams fade with training (Task 3's VAE) or with the resize up-sampler if its A/B confirms it.
+
+## Cross-cutting fixes
+
+- Critic head in fp32 and logging of the logit level and pair spread (ca72dff).
+- lpips ships its calibration weights in the legacy torch format, which torch >= 2.6 refuses under the
+  weights_only default; build_lpips loads them explicitly (tested).
+- Task 2's copy-last-frame baseline used real pixels (49 dB at t+1, unreachable for any latent model, since the
+  VAE alone tops out at 30 dB); it now decodes the copied latent with the same VAE.
+- Task 3 evaluations report the decoder ceiling at the evaluation's own sample size (vae_floor_*).
+- Optional asymmetric VAE (`VAEConfig.decoder_channels/decoder_blocks`): a wider decoder with the same latent
+  space, as in Zhu et al., "Designing a Better Asymmetric VQGAN for StableDiffusion" (arXiv 2306.04632), where a
+  heavier decoder gives more detailed recovery while the encoder is kept.
+
+## Benches
+
+All in `postmortem/bench/` (CPU, one thread per run): `wm_bench.py` + `wm_posthoc.py` + `wmshow.py` (Task 2
+proxy), `gan_bench.py` + `show.py` (Task 1), `lgan_bench.py` + `lshow.py` (Task 3), `vae_bench.py` +
+`vae_export.py` + `seam_check.py` (VAEs), `sr_bench.py` (Task 4). Data: Moving MNIST, and the public CC0 anime
+faces (huggan/anime-faces, exact duplicates removed); none of the user's data.

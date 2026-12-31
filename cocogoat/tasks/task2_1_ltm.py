@@ -198,7 +198,7 @@ def train_arm(cfg: Task21Config, arm: str, vae_path: Path, train, val, test, dev
                     preds = runner.generate(z_in[:br, :T - k], k, banks[s0].select(slice(0, br))).float()
                 loss_ro = F.mse_loss(preds, z[:br, T - k:])
                 (cfg.rollout_weight * loss_ro).backward()
-                stats["rollout_mse"] = float(loss_ro)
+                stats["rollout_mse"] = float(loss_ro.detach())
             stats["grad_norm"] = float(torch.nn.utils.clip_grad_norm_(wm.parameters(), 1.0))
             opt.step()
             step += 1
