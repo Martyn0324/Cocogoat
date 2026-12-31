@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~17:30 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~17:20 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -166,6 +166,12 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   vae (0.5 h) then worldgan (2.5 h + evaluation pauses; ~5 s/step on 1 thread at batch 16) on coloured Moving
   MNIST, 64 px, small models. Check: finite losses, critic gaps, wm_latent_mse vs copy_latent_mse per horizon
   step, image_fid_256 trend (ResNet-18 features), rollout grids. Then evidence + report (Task 5 expected result).
+  Pass criteria, fixed at 17:20 UTC before any world-GAN result: (1) no non-finite losses and the 2.5 h budget
+  completes; (2) final eval: wm_latent_mse below copy_latent_mse at every horizon step 1..8; (3) image_fid_256
+  lower at the final eval than at the first; (4) no critic failure signature (rising d_loss and pair_std with gap
+  near 0, or a gap that keeps growing while d_loss -> 0); (5) rollout grids continue the digits' motion and the
+  image grids show digit-like shapes. A failure of any one gets a root-cause investigation before any claim.
+  L_lat interim (step 1500): FD 2099 vs hold 2177 / def 2123; FD vs decoded 1580 vs 1662 / 1604 (tracks hold).
 
 ## Noted, not acted on
 - data/images.py load_array_images caches `<stem>_u8.npy` by file name only (local and Drive caches): a dataset
