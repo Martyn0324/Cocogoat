@@ -266,6 +266,10 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   reconstructions did not drift); hurts if FD >= 1.10x L_hold's or the image critic shows the failure
   signature (gap and pair spread climbing while FD stalls); else inconclusive. F2: same FD rule. Predictions:
   F2 worse than L_hold (the critic can win on the decoder's signature); F1 unknown.
+Step cost (bench/vae_step_cost.py, 1 thread, interleaved, ~20:05 UTC; the VAE part of a step: forward, L1 +
+LPIPS + KL, backward; f8 bench config, 16 x 32 px crops): plain 722 ms, GRN 785 ms (+8.8%), decoder-only 616 ms
+(-14.8%); the critic's share of a full step dilutes both. Under the E1 rule (>= 20% cheaper) a decoder-only
+phase does not pay for cost alone; it would need better quality per step than C0.
 Schedule ($S/dec/orch.sh, idempotent, logs $S/dec/orch.log): C0 -> C1 -> C2 and GRN start when L_lat ends
 (~20:40); F1 and F2 when the Task 5 A/B ends (~00:30), for memory (13.35 GiB limit: latent-GAN arms peak at
 ~4-4.5 GB, A/B arms ~3-4 GB, VAE-bench arms ~2 GB). Outputs $S/dec/<arm>/log.jsonl.
