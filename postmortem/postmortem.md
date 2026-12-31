@@ -48,18 +48,20 @@ The raw numbers behind it are in `evidence.md`, and the CPU benches that produce
    improving fast), then GAN_HOURS and SR_HOURS as before. The VAE now up-samples by resize-convolution (no seams on
    the bench; +17% FLOPs per step) and trains on 128 px crops of the frames (3.5x fewer FLOPs per step; on the
    bench, at equal compute, far sharper than whole frames; `{"vae_stage": {"vae_crop": 0}}` turns it off). Its
-   speed-up on the GPU is not measured: compare the VAE log's it/s with the old run's 1.27-1.83. The new folder repeats the data stage
-   (~15-25 min of download and decoding). The SR validation now also scores decoder outputs (`lpips_sr_mapped`
-   against `lpips_bicubic_mapped`). If the SR's gain over bicubic there is much smaller than on the degraded
-   inputs (`lpips_sr` against `lpips_bicubic`), cell 8 runs the optional A/B of training the SR on them.
+   speed-up on the GPU is not measured: compare the VAE log's it/s with the old run's 1.27-1.83. The new folder
+   repeats the data stage (~15-25 min of download and decoding). The SR validation now also scores decoder
+   outputs (`lpips_sr_mapped` against `lpips_bicubic_mapped`). If the SR's gain over bicubic there is much smaller
+   than on the degraded inputs (`lpips_sr` against `lpips_bicubic`), cell 8 runs the optional A/B of training the
+   SR on them.
    Optional, about a minute of extra time (estimated):
    `OVERRIDE = '{"vae_stage": {"vae_profile_steps": 20}}'` writes GPU profiles of the VAE's steps without and
    with the critic (`profile_critic_off.txt`, `profile_critic_on.txt` in the VAE folder), to explain why its
    critic steps run slow (Task 5 review, "Image quality" item 2).
    For steps 2 and 3: a VAE stage that you already started in the new folder with the old code no longer fits the
-   new decoder. It is archived (`vae/ckpt/incompatible_*.pt`) and the stage starts over; it no longer crashes.
-   To continue it with the old decoder instead, pass `{"vae_stage": {"vae": {"up": "subpixel"}}}` as the
-   override (Task 5: `OVERRIDE`; Task 3: add `--override '...'` to the training command).
+   new decoder (Task 5: nor the crop-size critic). It is archived (`vae/ckpt/incompatible_*.pt`) and the stage
+   starts over; it no longer crashes. To continue it with the old settings instead, pass this override:
+   - Task 3 (add `--override '...'` to the training command): `{"vae_stage": {"vae": {"up": "subpixel"}}}`
+   - Task 5 (`OVERRIDE`): `{"vae_stage": {"vae": {"up": "subpixel"}, "vae_crop": 0}}`
 4. **Task 1.** New `RUN_DIR` (default now `runs/task1_v3`: on `task1_v2` the finished run would be skipped, or
    with a larger budget continue from the collapsed weights), same settings, plus transitional conditioning
    (`OVERRIDE = '{"cond_transition": [0.1, 0.3]}'`, the notebook's new default; `'{}'` tests the fp32 head
