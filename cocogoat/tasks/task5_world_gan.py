@@ -257,7 +257,10 @@ def slide_rollout(g_wm, ctx_z: torch.Tensor, steps: int, c: torch.Tensor | None,
     window, so any length). Frame j's noise tokens are ``noise[:, j]`` in every window it appears in: one draw per
     frame (made here when ``noise`` is None), as in the key/value-cached training rollout, which draws each frame's
     noise once and keeps it. Re-drawing the past frames' noise at every step, as the evaluation and generation
-    loops did, would hand the model a past whose noise no longer matches the frames it produced."""
+    loops did, would hand the model a past whose noise no longer matches the frames it produced.
+    The EMA memory is left to forward(), so each window's memory starts at the window's first frame: as in
+    training, where every clip fits max_frames (WorldModel.rollout instead carries the whole history's memory,
+    a state this model never trains on)."""
     w = g_wm.cfg.max_frames
     if noise is None and g_wm.cfg.noise_dim:
         noise = torch.randn(ctx_z.shape[0], ctx_z.shape[1] + steps - 1, g_wm.n_tokens, g_wm.cfg.noise_dim,

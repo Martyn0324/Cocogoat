@@ -349,8 +349,12 @@ frozen embedding only. Labels below: *measured* (a number from this container), 
   alternative (variable context, above) lost on the MSE proxy; the critics' side is untested. *Proposal* if
   the first frames look weak in a trained run: let D_lat also judge the context outputs (3 more latents per
   clip, cheap).
-- Learned absolute time positions cap the window at 7 frames: longer videos see older frames only through the
-  EMA memory, and the generation cache cannot slide (see the big-O table).
+- Learned absolute time positions cap the window at 7 frames, and a long video's frames older than the window
+  are not seen at all. Each window recomputes the EMA memory from its own first frame, which matches training,
+  where every clip fits the window. Passing the full-history memory instead, as Task 2's rollout does, would give
+  the model memory states it never trained on. Rotary time positions with a longer training window would
+  extend the memory (`rope_time`; *proposal*, needs retraining). The generation cache cannot slide either (see
+  the big-O table).
 - One CLIP embedding per video conditions everything (see "Control").
 - No Task 5 world model has trained yet (the OOM): every expectation here is untested at full scale.
 
