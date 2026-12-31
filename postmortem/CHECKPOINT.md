@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~09:10 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~09:50 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -31,7 +31,17 @@ calls into 32-frame passes since 939f629; only db21100's fp32-features fix stand
 notebooks 01/03/05 default to new run folders (task1_v3, task3_v2, task5_v2); 9c835fd `Task2Config.vae_crop`
 (crop training, default off) + `bench/vae_cost.py` (256 px VAE step, corrected count: 425 GFLOP per image,
 VAE 55%, LPIPS 28%, EQ 8%, critic 9%; torch's conv-backward FLOP formula ignores groups, see evidence.md).
-Full suite after 9c835fd: 65 passed (119 s, 2 threads).
+8cc49bf corrections of db21100 (no eval OOM; vae_chunk removed; smoke test records the VAE's inner passes,
+mutation-checked) and of 9c835fd's FLOP shares; 07ad8a2 `slide_rollout`: one noise draw per frame in sliding
+rollouts (training-time eval past the window, `WorldGANSystem.generate`), matching the KV-cached training rollout
+(a mismatch c9360f6 introduced; report Task 5 item 8); 49b0dac SR stage: resumed sessions keep the RNG stream
+(manual_seed(123) used to reset it: each resume replayed the first batches) + `Task5Config.sr_mapped_prob`
+(default 0, experimental: share of SR inputs that are the VAE round trip) with `*_mapped` SR validation metrics
+always logged in Task 5; ec1028e `Task5Config.sr_tag` (second SR arm in sr_<tag>/ + eval_<tag>/), notebook 05
+OVERRIDE + optional cell 8 (SR A/B, RUN_SR_AB = False), tools/make_notebooks.py re-synced with the notebooks
+(earlier commits had edited 01/02/03/05 directly) + test_notebooks_are_what_their_generator_writes: EDIT
+NOTEBOOKS ONLY THROUGH tools/make_notebooks.py, then run it.
+Full suite after ec1028e: 70 passed (157 s, 2 threads).
 
 ## Running jobs ($S = /tmp/claude-0/s/896917236125/scratchpad; the scratchpad survived one worker restart)
 After a worker restart (all background jobs die), run `cd $S && setsid nohup ./relaunch.sh > relaunch.log 2>&1
@@ -40,13 +50,19 @@ After a worker restart (all background jobs die), run `cd $S && setsid nohup ./r
 running in the priority order of $S/cpu_prio.txt; one-off python processes take a slot first).
 - t3/L_hold (lgan_bench, gamma held 2/1) and t3/L_def (gamma 2->0.2, 1->0.1), 4000 steps, on
   t3/V0_s2000_vae.pt. Compare: `python bench/lshow.py "$S/t3/L_*/log.jsonl"`. ~5 s/step on a shared core.
-- t3/V_resize (vae_bench --up resize, same args/seed as t3/V0). vres_watch.sh snapshots steps 1000/2000 into
-  t3/V_resize_s1000 / _s2000, runs seam_check (log $S/vres_orch.log), then kills the run. Baseline V0
-  (subpixel): step 1000 psnr 20.43 lpips 0.187 fd 463, seams c4 [0.997, 1.327]; step 2000 psnr 22.03 lpips
-  0.126 fd 209, seams c4 [1.141, 1.308].
-- pan/A65 (wm_pan_bench --max_frames 65, 3000 steps, ~2.1 s/step): Task 2 proxy with a strong copy baseline.
-  Step 250: val 0.0180 (copy 0.0203), test c42 win 0.0198 / abs 0.0208 (copy 0.0223). Step 1000: val 0.0150,
-  win 0.0167 / abs 0.0194 (copy 0.0223).
+- t3/V_resize (vae_bench --up resize, same args/seed as t3/V0; the args differ only in `up`). vres_watch.sh
+  snapshots steps 1000/2000 into t3/V_resize_s1000 / _s2000, runs seam_check (log $S/vres_orch.log), then kills
+  the run. Baseline V0 (subpixel): step 1000 psnr 20.43 lpips 0.187 fd 463, seams c4 [0.997, 1.327]; step 2000
+  psnr 22.03 lpips 0.126 fd 209, seams c4 [1.141, 1.308]. V_resize step 1000: psnr 21.62 lpips 0.142 fd 238,
+  seams c4 [1.01, 0.905] (second number = row seams). If step 2000 confirms: set up="resize" in the TASK-LEVEL
+  VAE configs of fresh runs (Task 3's VAE stage, Task 5 `_vae_stage()`), NOT the VAEConfig default: Colab
+  checkpoints predate the field (712b8fb), so load_vae would rebuild them with the wrong up-sampler
+  (test_world.py pins the default for that reason).
+- pan/A65 (wm_pan_bench --max_frames 65, 3000 steps): Task 2 proxy with a strong copy baseline. Test t+1 after 42
+  context frames (copy 0.0223): window (the fix) 0.0198 at step 250 -> 0.0150-0.0152 at 2500-3000 (32% better
+  than copy); absolute positions (Colab's evaluation) 0.0208 -> best 0.0204 (step 750) -> 0.0231 at 3000 (worse
+  than copy, rising with training: the Colab symptom). Val minimum 0.0132 at step 2500. At 09:45 it was in its
+  final 41-step rollout scoring; result.json then holds final_roll_win/abs and best_roll_win.
 - t1/C_ctrl (gan_bench --classes 100, 4000 steps; resumes at 3000; paused until a slot frees);
   t1_chain.sh starts t1/C_trans (--transition 0.1 0.3) when C_ctrl ends. Compare: `python bench/show.py
   "$S/t1/C_*/log.jsonl"`.
