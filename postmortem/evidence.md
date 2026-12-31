@@ -522,3 +522,20 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   test reconstructions the crop arm is visibly sharper (hair strands, eyes) and shows no stripes.
 - Decision: Task 3's VAE trains on 32 px crops of its 64 px images (`_vae_stage_defaults().vae_crop = 32`; smoke
   run too; `test_task3_smoke_run_goes_end_to_end` records every VAE batch's crop; a mutation to 0 is caught).
+
+## Decoder experiments E1-E3 (criteria fixed in CHECKPOINT.md ~19:58 UTC, before any result; 2026-12-31)
+- KL check (bench/kl_check.py, V8_crop step 7000, f8 bench VAE, kl 1e-3): posterior std = 2.4% of the latent
+  spread (1.6-3.1% per channel); decoding the posterior mean vs a posterior sample: PSNR 19.661 vs 19.654 dB
+  (45.5 dB between the two decodes), LPIPS 0.1924 vs 0.1930; KL 4.45 nats per element; |grad beta*KL| /
+  |grad (L1 + LPIPS)| = 0.024 on the encoder (cosine -0.02), 0.012 on all parameters. No lower-KL arm was run.
+- Step cost (bench/vae_step_cost.py, 1 thread, interleaved; forward + L1 + LPIPS + KL + backward of the f8
+  bench VAE, 16 x 32 px crops): plain 722 ms, GRN 785 ms (+8.8%), decoder-only 616 ms (-14.8%).
+- E1, branches from V8_crop's step-7000 checkpoint (V8_crop at 7000: PSNR 19.478, LPIPS 0.1973, FD 227.8):
+  | arm | step 8000 PSNR / LPIPS / FD | step 9000 PSNR / LPIPS / FD | wall time 7000-9000 |
+  | C0 control | 19.554 / 0.1922 / 240.2 | 19.726 / 0.1897 / 237.9 | 3620 s |
+  | C1 decoder only (encoder frozen, no KL) | 19.712 / 0.1909 / 237.9 | 19.783 / 0.1899 / 237.4 | 3310 s |
+  C1 vs C0 at 9000: FD 0.998x, LPIPS 1.001x -> "keeps up". Its step is 14.8% cheaper (VAE part; ~8.6% in wall
+  time here, shared machine), under the 20% the rule asked for -> no decoder-only phase recommended for cost.
+  Not a rule outcome: freezing the encoder at 58% of the 12000-step schedule cost nothing measurable over 2000
+  steps, which is the premise of fine-tuning the decoder after a generator has been trained on the latents.
+  FD moved +5.5% from step 7000 to 8000 in C0 while LPIPS and PSNR improved: FD on this bench is noisy at ~5%.

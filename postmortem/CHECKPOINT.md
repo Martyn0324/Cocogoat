@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~21:45 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~22:35 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -293,6 +293,12 @@ overlap the VAE arms; an arm stopped by the OOM killer (rc 137) restarts from it
 Progress: C0 done 21:30 (step 8000: PSNR 19.554, LPIPS 0.1922, FD 240.2; 9000: 19.726, 0.1897, 237.9; V8_crop
 at 7000: 19.478, 0.1973, 227.8, so FD is noisy at the ~5% level between evaluations); C1 started 21:30. GRN vs
 V8_crop: step 0 identical (FD 3614.6: GRN starts as the identity), 1000 FD 729.6 vs 699.6, 2000 491.2 vs 489.3.
+C1 done 22:26 (8000: 19.712 / 0.1909 / 237.9; 9000: 19.783 / 0.1899 / 237.4): keeps up with C0 (FD 0.998x,
+LPIPS 1.001x); step only 14.8% cheaper -> E1 rule: no decoder-only phase for cost (evidence.md "Decoder
+experiments E1-E3"). C2 started 22:26. GRN at 5000: 19.338 / 0.2076 / 271.7 vs V8_crop 19.395 / 0.2077 / 284.6
+(FD 0.955x, LPIPS 0.999x): already neither "helps" (needs LPIPS <= 0.98x at all of 5000/6000/7000) nor "hurts"
+(needs FD >= 1.05x or LPIPS >= 1.02x at all three), so E2's verdict is "no measurable difference" whatever 6000
+and 7000 show; it still runs to 7000 as planned.
 Schedule ($S/dec/orch.sh, idempotent, logs $S/dec/orch.log): C0 and GRN started 20:28-20:29 UTC (L_lat ended);
 C1 and C2 follow C0; F1 and F2 when the Task 5 A/B ends (~00:30) and C2 and GRN are done, for memory (13.35 GiB limit: latent-GAN arms peak at
 ~4-4.5 GB, A/B arms ~3-4 GB, VAE-bench arms ~2 GB). Outputs $S/dec/<arm>/log.jsonl.
