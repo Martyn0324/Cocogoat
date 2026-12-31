@@ -181,7 +181,7 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   copy 0.365 / 1.253. Fix candidate: wm_adv_cap (commit 0788b9a, off by default, tested).
 - t5r_cap/run: the A/B arm, the rehearsal's world-GAN stage with --override '{"wm_adv_cap": 1.0}' on the same
   VAE (copied), 3 threads like the control. $S/t5rcap_watch.sh starts it when $S/t5r/run/worldgan/DONE appears
-  (~20:15-20:30 UTC; log $S/t5r_cap/run.txt; relaunch.sh restarts the watcher). Pass criteria, fixed at 18:45
+  (~20:15-20:30 UTC; log $S/t5r_cap/run.txt; relaunch.sh restarts the watcher). Pass criteria, fixed at ~18:36
   UTC before any result of this arm: (a) the control's criteria (1), (3), (4), (5); (b) final eval:
   wm_latent_mse below copy_latent_mse at every horizon step 1..8, and below the control's at steps 1 and 8;
   (c) frame KID at t8 (wm_frame_kid_t8) no worse than the control's final value by more than 10%; (d) image FD
