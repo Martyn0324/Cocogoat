@@ -251,6 +251,10 @@ noise only: one training run per arm).
    steps: LPIPS 0.104 vs 0.126, FD 134 vs 209 at step 2000 (Task 5 root cause 4). The bench VAE is f4 and Task 3's
    is f8: the transfer is untested.
 
+**Cost** (*measured* FLOPs, `bench/task3_cost.py`): ~90 GFLOPs per sample and step, of which the image critic
+is 52%, the decoder 23% (its two decodes of real latents 9%), the generator 12% and the latent critic 12%. No cheap
+lever: caching the decoded reals would save at most 9%.
+
 **Expected result.** With the held gamma, the run should keep improving after 12k steps instead of stalling
 (FID vs decoded reals below its 27.1). FID vs reals stays limited by the decoder; the resize decoder and a longer
 VAE budget should lower that floor (the VAE's rFID, 33.3 on Colab). By how much is not measured at Task 3's scale.

@@ -396,3 +396,14 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   1.001/0.998); V0 at 2000: 1.141/1.308. Milder, still above 1.
 - Open: the critic phase (from step 4200) on crops. Crop step 7000 vs V0 step 2000 decides. f8 (Task 3's latent
   shape): t3/V8_crop, V8_res's args + `--crop 32`, against V8_res at steps 1000/2000 (queued).
+
+## Task 3 GAN step cost (bench/task3_cost.py; real Task 3 configs, per sample, 2026-12-31)
+- Forward FLOPs per sample: generator 2.80 G, decoder 4.17 G (64 px, resize up-sampler), image critic 4.51 G,
+  latent critic 1.02 G.
+- One training step (critic step + generator step; backward 2x forward, input-gradient passes 1x, R1/R2 ~2x per
+  input every 8 steps; an estimate): ~90 GFLOPs per sample, image critic 52.5%, decoder 23.1%, generator 12.4%,
+  latent critic 11.9%. The two no-gradient decodes of real latents are 9.2%.
+- At Colab's 1.47 it/s and batch 256 that is ~34 TFLOP/s achieved (an estimate from the FLOP count, not a
+  profile).
+- Reading: caching decoded reals (they come from stored posteriors) would save at most ~9%, and the posterior
+  samples would become means: not worth it. The image critic is the largest part of the step.
