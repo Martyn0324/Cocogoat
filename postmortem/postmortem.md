@@ -480,7 +480,10 @@ frozen embedding only. Labels below: *measured* (a number from this container), 
   where every clip fits the window. Passing the full-history memory instead, as Task 2's rollout does, would give
   the model memory states it never trained on. Rotary time positions with a longer training window would
   extend the memory (`rope_time`; *proposal*, needs retraining). The generation cache cannot slide either (see
-  the big-O table).
+  the big-O table). The code's third memory tier, Task 2.1's surprise-gated long-term memory
+  (`cocogoat/models/ltm.py`: whole past frames kept by prediction error, read by cross-attention, each slot with a
+  learned embedding of its age in log-spaced buckets), is not used by Task 5; its only test (Task 2.1) was
+  confounded by memorisation.
 - One CLIP embedding per video conditions everything (see "Control").
 - No Task 5 world model has trained yet (the OOM): every expectation here is untested at full scale.
 
@@ -594,6 +597,16 @@ motion's conditioning together: expression, colours, strokes and background cann
    bench before relying on it.
 4. For anime data specifically: flat colours and clean line art make decoder blur and seams more visible than on
    natural video, so the decoder items above matter more there.
+5. Plan in embedding space, render in latent space (the user's direction, 2026-12-31). A small causal transformer
+   predicts a per-frame CLIP-embedding trajectory: one token per frame, so a long history is cheap (7 frames x
+   256 tokens today = 1,792 tokens = 1,792 frames at one token each). G_wm renders each frame from its planned
+   embedding and its short window of latents, which keeps details consistent from frame to frame. Text prompts and
+   events would enter the plan through CLIP's text encoder with the gap correction Tasks 4 and 5 already use
+   (`text_conditions`); a language model could write them, as Genie 3 takes text "world events" (a pretrained
+   generative text model: the user's call under the rules). Needs per-frame embeddings in the latent bank,
+   per-frame conditioning in G_wm (today one embedding per clip) and the planner. Risk: CLIP embeddings ignore
+   much detail and change little within a shot, so the plan carries scene content and events, and consistency
+   still rests on the renderer's window. Untested; after the image framework works.
 
 ## Cross-cutting fixes
 

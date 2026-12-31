@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~19:58 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~20:35 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -270,9 +270,22 @@ Step cost (bench/vae_step_cost.py, 1 thread, interleaved, ~20:05 UTC; the VAE pa
 LPIPS + KL, backward; f8 bench config, 16 x 32 px crops): plain 722 ms, GRN 785 ms (+8.8%), decoder-only 616 ms
 (-14.8%); the critic's share of a full step dilutes both. Under the E1 rule (>= 20% cheaper) a decoder-only
 phase does not pay for cost alone; it would need better quality per step than C0.
+Orchestrator changed at 20:27 UTC, before any arm started: F1/F2 also wait for the markers $S/dec/C.done and
+$S/dec/GRN.done (written when those arms end, whatever the outcome), so the two ~4-5 GB latent-GAN arms never
+overlap the VAE arms; an arm stopped by the OOM killer (rc 137) restarts from its resume.pt, up to 3 times.
 Schedule ($S/dec/orch.sh, idempotent, logs $S/dec/orch.log): C0 -> C1 -> C2 and GRN start when L_lat ends
 (~20:40); F1 and F2 when the Task 5 A/B ends (~00:30), for memory (13.35 GiB limit: latent-GAN arms peak at
 ~4-4.5 GB, A/B arms ~3-4 GB, VAE-bench arms ~2 GB). Outputs $S/dec/<arm>/log.jsonl.
+
+## User's direction for the world model (~20:25 UTC; recorded as proposal 5 in the report's "Control")
+Plan and predict in embedding space; sample/decode frames from the embeddings; control by embedding sums; text
+prompts, maybe a language model on top, "similar to DeepMind's Genie". Facts checked for the reply: Task 5
+already accepts text prompts (LAFITE-style training on noised CLIP ViT-L/14 image embeddings, `perturb`; text
+embeddings moved by the mean modality gap, `text_conditions`), so prompts need no new model; embedding sums are
+the report's control proposal 1. Memory tiers in the code (the user recalled three): exact window attention
+(Task 5: 7 frames, absolute positions; `rope_time` option), EMA channels (decays 0.5/0.9/0.98, ~1/10/50 frames;
+restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced age buckets). Earlier reply said
+"text prompts stay out": wrong for Task 5, corrected in the next reply.
 
 ## Noted, not acted on
 - data/images.py load_array_images caches `<stem>_u8.npy` by file name only (local and Drive caches): a dataset

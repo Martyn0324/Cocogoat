@@ -52,7 +52,8 @@ The memory has two parts:
   any other position.
 - **Short to medium term:** three EMA channels, which carry information beyond the window.
 
-The surprise-gated long-term buffer from the ViVAE notes is not implemented.
+Task 2 does not use the surprise-gated long-term buffer from the ViVAE notes; Task 2.1 adds and tests it
+(`cocogoat/models/ltm.py`, guide `02b_task2_1_ltm.md`).
 
 ## Measurement
 
