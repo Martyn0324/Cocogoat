@@ -557,3 +557,77 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   and that paper's supplementary table shows small gains for the V2 architecture under plain supervised training
   and larger ones with the pre-training (read from a search excerpt, not the full table); this VAE trains from
   scratch, with no masking.
+
+## Task 5 dress rehearsal and the wm_adv_cap A/B (bench/t5_rehearsal.py; 2026-12-31)
+- Setup: Task 5's own run() with prepare_data and the feature network monkeypatched: coloured Moving MNIST (2
+  digits moving 2-4 px per frame and bouncing, 64 px, 360 training clips x 24 frames, 40 held-out clips of test
+  digits), embedding = ResNet-18 features of each clip's middle frame projected to 768-d; VAE (32,64,128,128) f8,
+  16x8x8 latents, resize up-sampler, 32 px crops, 0.5 h; world GAN batch 16; G_img 0.8M, G_wm 4.6M, D_lat 0.8M,
+  D_img 1.0M, D_T 0.8M parameters. FD/KID from ResNet-18 features (not Inception). One seed. Pass criteria fixed
+  before any world-GAN result (CHECKPOINT.md): (1) finite losses, budget completes; (2) latent MSE below copy at
+  every horizon 1..8; (3) image FID lower at the final evaluation than at the first; (4) no critic failure
+  signature (rising d_loss and pair spread with gap near 0, or a gap that keeps growing while d_loss -> 0); (5)
+  rollout grids continue the digits' motion and image grids show digit-like shapes.
+- VAE: test PSNR 17.53, SSIM 0.836, LPIPS 0.181, rFID (ResNet) 405, seams 1.17/1.22 (real 1.12/1.13). Its
+  reconstructions are much dimmer than the real frames (some strokes vanish), so the stage's rollout grids, which
+  put real context frames beside decoded predictions, show even a perfect prediction as faded.
+- First run (3 threads, 2.5 h; clean up to step 889, see the perturbation note):
+  | step | h | FD img | KID x1e3 | PSNR t8 | wm t1/t4/t8 | copy t1/t4/t8 | frame KID t8 |
+  | 373 | 0.25 | 686.8 | 12002 | 21.31 | 0.361/1.241/1.631 | 0.379/1.278/1.636 | 8494 |
+  | 698 | 0.47 | 505.4 | 9914 | 21.66 | 0.392/1.234/1.574 | 0.379/1.278/1.636 | 9516 |
+  | 889 | 0.69 | 559.3 | 10888 | 20.31 | 0.389/1.407/1.706 | 0.379/1.278/1.636 | 8525 |
+  Critics (means between evaluations): D_lat d_loss 0.19 -> 0.11, gap 2.4-2.6; D_T d_loss 0.19 -> 0.10, gap
+  2.1-2.8; D_img d_loss 0.64-0.67, gap 0.06-0.12 (near chance). Train wm_mse_ctx flat 0.38-0.39 (copy ~0.38).
+- Gradient terms (t5_grad_terms.py, 3 batches each). Step 373: |grad| on G_wm: MSE 1.16-1.48, context MSE
+  0.26-0.30, D_lat 2.64-4.24, D_T 3.79-4.56; cosine with the MSE gradient: D_lat +0.06..+0.22, D_T -0.36..-0.39.
+  On G_img: D_lat 11-11.8, OT (unweighted) 8.7-9.8, D_img 0.05-0.21. Step 899: G_wm: MSE 1.95-2.18, context
+  0.34-0.41, D_lat 2.82-6.25, D_T 4.45-4.87; cosine D_lat +0.32..+0.46, D_T -0.64..-0.72. G_img: D_lat 20-23,
+  OT 11.6-12.8, D_img 1.7-2.3.
+- MSE-only control (t5_mse_only.py, 700 steps, first 8 frames of the 40 held-out clips): below copy, but see
+  the A/B's post-hoc reading below: shrinking toward the mean also is.
+  | step | t1 | t2 | t3 | t4 | context | (copy: 0.365 / 0.740 / 1.022 / 1.253; context 0.374) |
+  | 100 | 0.317 | 0.574 | 0.727 | 0.824 | 0.324 |
+  | 200 | 0.288 | 0.522 | 0.667 | 0.760 | 0.294 |
+  | 300 | 0.274 | 0.495 | 0.630 | 0.721 | 0.281 |
+  | 400 | 0.265 | 0.477 | 0.611 | 0.713 | 0.276 |
+  | 500 | 0.259 | 0.468 | 0.601 | 0.700 | 0.271 |
+  | 600 | 0.254 | 0.456 | 0.582 | 0.678 | 0.265 |
+  | 700 | 0.249 | 0.450 | 0.582 | 0.683 | 0.263 |
+- Perturbation: 18:28-18:56 UTC, extra single-thread jobs on the 4 cores slowed the 3-thread run ~20x (25 steps
+  in 24 min with two evaluations); its wall-clock schedules advanced ~0.3 h almost without steps. It was stopped
+  at 19:30 and replaced by the A/B's control arm.
+- A/B (control vs `wm_adv_cap` 1.0 against the weighted MSE anchor; the first run's VAE; 1 thread each, side by
+  side, 3.5 h, same seed; criteria fixed before the runs: the rehearsal's (1), (3), (4), (5); (b) final latent
+  MSE below copy at every horizon and below the control's at 1 and 8; (c) frame KID t8 at most 10% above the
+  control's; (d) image FID at most 10% above the control's):
+  | arm, step | FD img | frame KID t8 | PSNR t8 | wm t1 / t4 / t8 |
+  | ctrl 378 | 688.5 | 8374 | 20.84 | 0.363 / 1.251 / 1.629 |
+  | ctrl 1044 | 566.6 | 8807 | 20.08 | 0.419 / 1.613 / 1.731 |
+  | ctrl 1653 | 583.0 | 9904 | 19.61 | 0.350 / 1.659 / 1.660 |
+  | ctrl 2350 | 569.1 | 10544 | 20.74 | 0.359 / 1.595 / 1.616 |
+  | ctrl final 2566 | 559.7 | 10555 | 20.82 | 0.361 / 1.597 / 1.606 |
+  | cap 379 | 468.4 | 12494 | 23.97 | 0.280 / 0.781 / 0.896 |
+  | cap 1034 | 552.6 | 12353 | 23.96 | 0.266 / 0.795 / 0.996 |
+  | cap 1626 | 529.1 | 12311 | 23.96 | 0.258 / 0.794 / 1.044 |
+  | cap 2316 | 498.5 | 12361 | 23.96 | 0.253 / 0.774 / 1.051 |
+  | cap final 2530 | 496.0 | 12346 | 23.97 | 0.251 / 0.771 / 1.046 |
+  Copy t1..t8: 0.379 0.751 1.051 1.278 1.439 1.541 1.604 1.636. Final full curves: ctrl 0.361 1.081 1.519 1.597
+  1.634 1.699 1.717 1.606; cap 0.251 0.473 0.639 0.771 0.870 0.949 1.002 1.046. No non-finite value in either
+  log. Critics (d_loss / gap, steps 250 -> 1250 -> 2500): ctrl D_lat 0.144 / 2.52 -> 0.132 / 2.35 -> 0.156 /
+  2.47, D_T 0.150 / 2.14 -> 0.182 / 1.99 -> 0.036 / 3.76; cap D_lat 0.108 / 2.78 -> 0.149 / 2.28 -> 0.059 / 3.65,
+  D_T 0.144 / 2.25 -> 0.089 / 2.84 -> 0.019 / 4.92.
+  Outcome: (1) both pass; (3) ctrl passes, cap fails (468.4 -> 496.0); (4) cap fails (D_T's gap grows while its
+  d_loss -> 0), ctrl's D_T does the same over steps 1250-2500; (5) both fail (cap's predicted digits vanish
+  within 3-4 frames; ctrl's become colour blobs that stay in place); (b) passes; (c) fails (+17%); (d) passes
+  (-11%). Rule: a failed rehearsal criterion -> no claim; wm_adv_cap stays off.
+- Post hoc (after the verdict; t5_mse_only.py --init_ckpt <arm>/worldgan/world_gan.pt --steps 0 on its 40
+  held-out clips, and $S/e4/baselines.py, not in the repo). Fading = mean brightness of the decoded predictions /
+  of the decoded real frames (so the VAE's dimming cancels), t1 / t4 / t8: ctrl 0.72 / 0.79 / 0.84; cap 0.79 /
+  0.10 / 0.05. Latents normalised (held-out mean 0.001, variance 0.989). Baselines on the same clips: zeros
+  0.99 at every horizon (fade 0.016); copy 0.365 0.740 1.022 1.253 1.416 1.516 1.582 1.594 (fade 0.99 / 0.94 /
+  0.97); shrunken copy alpha_k x last, alpha_k least squares on the 360 training clips (0.798 0.611 0.481 0.384
+  0.314 0.266 0.233 0.215): 0.332 0.602 0.758 0.857 0.911 0.936 0.953 0.961 (fade 0.075 / 0.022 / 0.018). Same
+  clips: cap 0.246 0.465 0.609 0.727 0.810 0.876 0.950 1.026; ctrl 0.346 1.026 1.436 1.521 1.588 1.626 1.680
+  1.570. The cap's model is below the shrunken copy at t1-t6 and fades; the control is above zeros from t2 on.
+  E4's MSE-only arm M0 (beta1 0) fades from step 100: fade 0.17 / 0.03 / 0.02 at steps 100 and 200 (t1 / t4 / t8
+  MSE 0.317 / 0.819 / 0.908, then 0.289 / 0.767 / 0.916).

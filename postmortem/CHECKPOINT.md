@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~23:55 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~23:45 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -251,7 +251,7 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   colour blobs near their starting places, scrambled, not moving. (b) passes (below copy at all 8 steps; below
   ctrl at 1 and 8). (c) FAILS (frame KID +17%). (d) passes (FID -11%).
   VERDICT under the fixed rule (a rehearsal criterion fails): NO CLAIM; wm_adv_cap stays opt-in and off; the
-  root-cause investigation is E4 (M0 running). Recorded at ~23:50 UTC.
+  root-cause investigation is E4 (M0 running). Recorded at 23:38 UTC (commit 7c2e706).
   POST HOC (computed after the verdict's data; labelled so in every write-up): on bench/t5_mse_only.py's 40
   held-out clips ($S/e4/post_{ctrl,cap}.json, grids post_*_rollout_00000.png), fade t1/t4/t8 = decoded brightness
   of predictions / of decoded real frames (the VAE's dimming cancels): ctrl 0.72 / 0.79 / 0.84, cap 0.79 / 0.10 /
@@ -276,7 +276,7 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   model's. The frame KID also compares decoded predictions with real pixel frames, so the VAE's gap is in both
   arms' KID. The A/B criteria stay as fixed; their report will add, labelled post hoc, the fading ratio below
   for each arm's final EMA world model (t5_mse_only.py --init_ckpt <run>/worldgan/ckpt/latest.pt --steps 0).
-  E4, fading/dynamics investigation, criteria fixed ~22:50 UTC before any E4 result. Launch after the A/B ends,
+  E4, fading/dynamics investigation, criteria fixed 22:41 UTC (commit 847ec46) before any E4 result. Launch after the A/B ends,
   if its final grids or post-hoc fading show the world model failing to continue motion. Bench:
   bench/t5_mse_only.py (the rehearsal's VAE, data, world model, Task 5's optimiser and schedules; MSE terms
   only), --run $S/t5r/run --mnist $S/data/mnist --steps 6000 --pace 1.667e-4 (schedules end at 6000)

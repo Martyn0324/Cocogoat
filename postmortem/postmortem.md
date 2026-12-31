@@ -31,7 +31,7 @@ The raw numbers behind it are in `evidence.md`, and the CPU benches that produce
 | 2.1 Long-term memory | No measurable difference | Comparison had no confidence intervals | Same memorisation as Task 2 (rotary time positions, so not the position bug) | Paired bootstrap CIs; validation-chosen checkpoints (done) | A meaningful A/B once the base model beats copy |
 | 3. Latent GAN | FID 64.8 vs reals, 27.2 vs decoded reals; stalled from 11.8k steps | Image critic diverged; decoder floor high | Established: image critic diverged once its R1/R2 weight decayed (gamma 2 -> 0.2). Likely: the VAE decoder (rFID 33) caps FID vs reals | gamma held (done, 0d0b7af; on a latent-GAN bench the decayed schedule stalled at the same point and ended 6% behind); longer VAE budget; resize decoder in the VAE (done, tested); VAE trained on 32 px crops (done, tested); best checkpoint exported (done, tested) | Training keeps improving after 12k steps; FID vs decoded reals below 27; FID vs reals limited by the VAE until its decoder improves (crops give it ~3x more steps per FLOP; f8 bench at equal compute: LPIPS 0.197 vs 0.229, FD 228 vs 396) |
 | 4. 1024 px GAN | FID_1024 11.4 (base 11.06, still falling) | Base still improving at the end; SR only +0.7 dB over bicubic | Established: base stage budget-limited. The SR's small PSNR gain is by design (L1 + LPIPS loss): LPIPS 0.304 -> 0.168 | More base hours (user's budget); no change to the gamma schedules. A Frechet distance in CLIP space as a check on Inception FID, which can fall without better faces (done, tested) | Lower FID along the observed curve (11.15 -> 11.06 over the last hour: slow gains); if the gain is real, `fd_clip_1024` falls too |
-| 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32). Also: the first frames of generated videos came from outputs training never reached | Gradient checkpointing (done, tested): 0.43 GB per clip with the KV cache; window fix (done); context loss (done, tested); KV-cached rollout + pre-encoded latents: ~2.4x fewer FLOPs per step, 9 GB less GPU memory (done, tested); resize decoder in the VAE (done, tested); VAE trained on 128 px crops (done, tested) | Trains at batch 32 (~14 GB of activations), up to ~2.4x more steps per hour. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling); crops give it ~3.5x more steps per FLOP (bench, at equal compute: +4.6 to +5.5 dB, LPIPS 0.28-0.39x, FD 0.1-0.2x of whole-image training's); the resize decoder removes the row seams (1.34 on Colab; none on the bench) |
+| 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32). Also: the first frames of generated videos came from outputs training never reached. On a CPU rehearsal, its first training: the world model does not learn motion, with its critics in charge (frames keep texture, lose the dynamics) or capped (predictions shrink toward the mean latent and fade); open (root cause 10) | Gradient checkpointing (done, tested): 0.43 GB per clip with the KV cache; window fix (done); context loss (done, tested); KV-cached rollout + pre-encoded latents: ~2.4x fewer FLOPs per step, 9 GB less GPU memory (done, tested); resize decoder in the VAE (done, tested); VAE trained on 128 px crops (done, tested) | Trains at batch 32 (~14 GB of activations), up to ~2.4x more steps per hour. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling); crops give it ~3.5x more steps per FLOP (bench, at equal compute: +4.6 to +5.5 dB, LPIPS 0.28-0.39x, FD 0.1-0.2x of whole-image training's); the resize decoder removes the row seams (1.34 on Colab; none on the bench). Motion: not yet shown to train (root cause 10); watch `shrunk_copy_latent_mse` and `wm_latent_energy` |
 
 ## Colab run plan (in this order; the budgets are yours)
 
@@ -444,6 +444,55 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
    frames, and the extra draw shifted the batches after the resume. They now come from their own seed. The test
    interrupts the stage after 3 of 6 steps: the resumed session draws the uninterrupted run's batches and ends
    with its weights (models, optimisers, EMA and RNG are restored; 5 mutations caught).
+10. *The world model does not learn the digits' motion on a CPU rehearsal, with or without its critics*
+   (established on the rehearsal; why is open). No Task 5 world model had ever trained (the OOM), so
+   `bench/t5_rehearsal.py` runs Task 5's own `run()` (VAE stage, then the world-GAN stage with its evaluation) on
+   coloured Moving MNIST at 64 px with small models (evidence.md, "Task 5 dress rehearsal"). Its pass criteria
+   were fixed before any world-GAN result.
+   - Symptom: the held-out latent MSE stayed at or above copying the last frame (t+1 0.361 / 0.392 / 0.389 at
+     steps 373 / 698 / 889 against 0.379; t+8 1.706 against 1.636), and in the rollout grids the predicted
+     digits faded or smeared into blobs.
+   - Measured on its checkpoints (`bench/t5_grad_terms.py`): the critics' gradient on the world model's
+     parameters was 2-4x the MSE anchor's, and the temporal critic's pointed against it (cosine -0.36 to -0.39 at
+     step 373, -0.64 to -0.72 at step 899, at 2.2-2.5x the MSE gradient's norm). Adam runs with beta1 = 0 (the
+     GAN setting), so each step follows the dominant gradient.
+   - Candidate fix, tested, not adopted: `Task5Config.wm_adv_cap` (off by default). The critics see the
+     predicted frames through a gradient-scaling view that scales their gradient down, when larger, to cap x
+     the norm of the MSE anchor's (as weighted), as VQGAN's adaptive weight does for its critic (Esser et al.,
+     CVPR 2021). Tested: with a vanishing cap the world model's gradient equals its critic-free gradient; the
+     image generator's critic gradients are untouched (6 mutations caught).
+   - A/B on the rehearsal (control vs cap 1.0, 1 thread each, 3.5 h, same seed; criteria fixed before the runs):
+
+     | arm | latent MSE t+1 / t+4 / t+8 (copy 0.379 / 1.278 / 1.636) | image FID first -> final | frame KID t+8 x1000 |
+     |---|---|---|---|
+     | control | 0.361 / 1.597 / 1.606 | 688.5 -> 559.7 | 10555 |
+     | cap 1.0 | 0.251 / 0.771 / 1.046 | 468.4 -> 496.0 | 12346 |
+
+     The cap passed two criteria: below copy at every horizon and below the control at t+1 and t+8; FID 11%
+     lower. It failed three: frame KID 17% worse (the limit was 10%); its image FID ended above its first value;
+     its temporal critic's gap grew while its loss fell to zero (2.25 -> 4.92; 0.144 -> 0.019), one of the
+     rehearsal's failure signatures. Neither arm continues the motion (final grids): the capped model's digits
+     vanish within 3-4 frames, and the control's become colour blobs that stay where they started. Under the
+     rule fixed in advance, a failed rehearsal criterion means no claim: the cap stays off.
+   - Why "below copy" misled (post hoc, after the verdict; evidence.md). The latents are normalised (mean 0,
+     variance 0.99), so predicting zeros, the mean latent, scores 0.99 at every horizon. Shrinking the last
+     frame by alpha_k (fitted on training clips: 0.80 at t+1 down to 0.22 at t+8) beats copying it at every
+     horizon: 0.33 / 0.86 / 0.96 at t+1 / 4 / 8. This decoder renders such latents nearly black: 0.8 x a latent
+     decodes at 7.5% of the real frame's brightness. The capped model is 26% below the shrunken copy at t+1, 15%
+     at t+4, level at t+7 and above zeros at t+8. Its frames are 79% / 10% / 5% as bright as decoded real frames
+     at t+1 / 4 / 8. So it learned something about the next frames and fades after that. The control is above
+     zeros from t+2 on, at 72-84% brightness: its critics keep the frames' energy but not the motion. The cap
+     traded one failure for another. With the MSE in charge, predictions regress to the mean latent and fade;
+     with the critics in charge, frames keep texture but lose the dynamics.
+   - Now logged by Task 5's evaluation (*tested*): the zeros and shrunken-copy baselines and the energy ratio
+     E[pred^2] / E[gt^2] per horizon (`zero_latent_mse`, `shrunk_copy_latent_mse`, `wm_latent_energy`; alpha is
+     fitted once per session on fixed training clips). In Colab's `worldgan/metrics.jsonl`, a world model has
+     learned motion only when it is below `shrunk_copy_latent_mse` with `wm_latent_energy` near 1.
+   - *Open* (investigation E4, criteria in CHECKPOINT.md before its results): MSE-only training fades as well,
+     from step 100 on (t+1 at 17% brightness). E4 trains it for 6000 steps (the A/B ran ~2550), with Adam
+     beta1 = 0 against 0.9, to see whether steps or momentum let it learn the motion. Other suspects, *not
+     tested*: the motion is small for the latent grid (2-4 px per frame, a quarter to half of an 8 px latent
+     cell), and an MSE target with an uncertain future pulls predictions toward the mean.
 
 **Not changed: the critics' R1/R2 schedules** (the latent part tested on the bench; no Task 5 run has trained
 yet). D_img decays gamma
