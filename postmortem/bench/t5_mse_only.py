@@ -63,7 +63,8 @@ def main():
     vae = load_vae(Path(a.run) / "vae" / "vae.pt", dev).requires_grad_(False).eval()
     lc, ls = vae.cfg.latent_channels, cfg.low_res // vae.cfg.downsample
     train = seg < a.train_clips
-    bank = LatentClipBank(t5._Rows(low, np.flatnonzero(train)), seg[train], vae.encode_normalized, dev)
+    bank = (LatentClipBank(t5._Rows(low, np.flatnonzero(train)), seg[train], vae.encode_normalized, dev)
+            if a.steps else None)  # an evaluation-only run (--steps 0) needs no training latents
     T = cfg.ctx + cfg.roll
     H = a.horizon or cfg.roll
     cfg.wm.latent_channels, cfg.wm.latent_size, cfg.wm.max_frames = lc, ls, T - 1

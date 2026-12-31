@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~23:40 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~23:55 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -237,6 +237,37 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   frames. If the final eval confirms (5) failing for both: report it, no claim, and investigate why the world
   model fades at this scale (candidates: training length; Adam beta1 = 0 inherited from GAN settings for a
   regression target; sub-cell motion in 8x8 f8 latents). Design and criteria to be written here before launch.
+
+  A/B FINAL (both 3.5 h budgets ended 23:26-23:27 UTC, ~1 h earlier than estimated; ctrl 2566 steps, cap 2530):
+  | arm | wm_latent_mse t1..t8 | image_fid_256 first -> final | frame KID t8 x1000 | PSNR t8 |
+  | ctrl | 0.361 1.081 1.519 1.597 1.634 1.699 1.717 1.606 | 688.5 -> 559.7 | 10555 | 20.82 |
+  | cap  | 0.251 0.473 0.639 0.771 0.870 0.949 1.002 1.046 | 468.4 -> 496.0 | 12346 | 23.97 |
+  copy: 0.379 0.751 1.051 1.278 1.439 1.541 1.604 1.636. Criteria as fixed ~18:36 UTC:
+  (a) rehearsal criteria: (1) both pass (no non-finite value in either log; budgets complete). (3) ctrl passes;
+  cap FAILS (468.4 first, 496.0 final). (4) cap FAILS ("a gap that keeps growing while d_loss -> 0": D_T gap
+  2.25 -> 4.92, d_loss 0.144 -> 0.019; D_lat gap 2.78 -> 3.65, d_loss 0.108 -> 0.059); ctrl's D_T shows the same
+  over its second half (gap 1.99 -> 3.76, d_loss 0.182 -> 0.036, steps 1250-2500), its D_lat steady (gap ~2.5,
+  d_loss ~0.14). (5) both FAIL (final grids viewed): cap's predicted digits vanish within 3-4 frames; ctrl's keep
+  colour blobs near their starting places, scrambled, not moving. (b) passes (below copy at all 8 steps; below
+  ctrl at 1 and 8). (c) FAILS (frame KID +17%). (d) passes (FID -11%).
+  VERDICT under the fixed rule (a rehearsal criterion fails): NO CLAIM; wm_adv_cap stays opt-in and off; the
+  root-cause investigation is E4 (M0 running). Recorded at ~23:50 UTC.
+  POST HOC (computed after the verdict's data; labelled so in every write-up): on bench/t5_mse_only.py's 40
+  held-out clips ($S/e4/post_{ctrl,cap}.json, grids post_*_rollout_00000.png), fade t1/t4/t8 = decoded brightness
+  of predictions / of decoded real frames (the VAE's dimming cancels): ctrl 0.72 / 0.79 / 0.84, cap 0.79 / 0.10 /
+  0.05. Baselines on the same clips ($S/e4/baselines.py; latents normalised: mean 0.00, variance 0.99): zeros
+  (the mean latent) 0.99 at every step, decoded fade 0.016; best shrunken copy alpha_k * z_last, alpha_k fitted on
+  the 360 TRAINING clips (0.798, 0.611, 0.481, 0.384, 0.314, 0.266, 0.233, 0.215): 0.332 0.602 0.758 0.857 0.911
+  0.936 0.953 0.961, decoded fade 0.075 / 0.022 / 0.018 (this decoder renders 0.8 x a latent at 7.5% of its
+  brightness). Same clips: cap 0.246 0.465 0.609 0.727 0.810 0.876 0.950 1.026 (26% below the shrunken copy at t1,
+  15% at t4, 0% at t7; above zeros at t8); ctrl 0.346 1.026 1.436 1.521 1.588 1.626 1.680 1.570 (above zeros
+  from t2). Reading: "below copy" (criterion b) is a weak bar in a normalised latent space: shrinking toward the
+  mean beats copy at every step and renders as fading. Without the cap the critics keep the frames' energy but
+  not the motion (worse than predicting the mean); with it the model learns something at t1-t5 (below the
+  shrunken copy) and fades past it. M0 (MSE only) fades from step 100 (t1 fade 0.17, t4 0.03).
+  ACTION (from this reading, not from a pre-registered rule): add to Task 5's evaluation the zero and shrunken-copy
+  baselines and a latent energy ratio E[pred^2] / E[gt^2] (1 = keeps the real frames' energy; alpha^2 for the
+  shrunken copy; 0 for the mean), alpha fitted on fixed training clips, so a Colab run shows this failure.
 
   CONFOUND FOUND ~22:40 UTC (bench/t5_mse_only.py smoke test, step 0, where the prediction equals copying exactly):
   the rehearsal VAE's reconstructions are much dimmer than the real frames (some strokes vanish), and the
