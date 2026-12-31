@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~20:40 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~21:45 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -226,6 +226,18 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   sat near copy level. Gradient check at step 899 (bench/t5_grad_terms.py): D_T's gradient 2.2-2.5x the
   MSE's, cosine -0.64..-0.72 (stronger than at step 373); D_lat's cosine +0.32..+0.46.
 
+  A/B INTERIM (evals at steps ~378/725/1044; no decision before the final eval): ctrl reproduces the failure
+  (latent MSE t1/t4/t8 0.419/1.613/1.731 vs copy 0.379/1.278/1.636 at 1044); cap 0.266/0.795/0.996 (t8 creeping
+  up from 0.896); frame KID t8 x1000 ctrl ~8.8k vs cap ~12.4k (cap ~40% worse: criterion (c) failing so far);
+  image FID 567 vs 553. Rollout grids at ~1040: BOTH arms' predictions fade to black within a few frames (cap
+  faster and cleaner), so criterion (5) fails for both so far. The cap arm's numbers are close to the MSE-only
+  control's (t1 0.249-0.265, t4 0.68-0.71 at steps 400-700; t5r_drafts.md): capped critics leave an MSE-dominated
+  model, whose low MSE comes from regressing to the mean frame (near black), not from learned motion. Caveats
+  noted, not acted on (criteria are fixed): the eval logs no copy-baseline KID, and latent MSE rewards near-blank
+  frames. If the final eval confirms (5) failing for both: report it, no claim, and investigate why the world
+  model fades at this scale (candidates: training length; Adam beta1 = 0 inherited from GAN settings for a
+  regression target; sub-cell motion in 8x8 f8 latents). Design and criteria to be written here before launch.
+
 ## Decoder experiments (user back ~19:20 UTC; decoder = main image-quality bottleneck, user ~19:45)
 User's side conversation ("VAE crop explanation") asked: (1) what Task 3's critics see as real and whether they
 ever used real pixels; (2a) decoder fine-tuning (frozen encoder + reconstruction anchor) with a real-pixel
@@ -278,6 +290,9 @@ phase does not pay for cost alone; it would need better quality per step than C0
 Orchestrator changed at 20:27 UTC, before any arm started: F1/F2 also wait for the markers $S/dec/C.done and
 $S/dec/GRN.done (written when those arms end, whatever the outcome), so the two ~4-5 GB latent-GAN arms never
 overlap the VAE arms; an arm stopped by the OOM killer (rc 137) restarts from its resume.pt, up to 3 times.
+Progress: C0 done 21:30 (step 8000: PSNR 19.554, LPIPS 0.1922, FD 240.2; 9000: 19.726, 0.1897, 237.9; V8_crop
+at 7000: 19.478, 0.1973, 227.8, so FD is noisy at the ~5% level between evaluations); C1 started 21:30. GRN vs
+V8_crop: step 0 identical (FD 3614.6: GRN starts as the identity), 1000 FD 729.6 vs 699.6, 2000 491.2 vs 489.3.
 Schedule ($S/dec/orch.sh, idempotent, logs $S/dec/orch.log): C0 and GRN started 20:28-20:29 UTC (L_lat ended);
 C1 and C2 follow C0; F1 and F2 when the Task 5 A/B ends (~00:30) and C2 and GRN are done, for memory (13.35 GiB limit: latent-GAN arms peak at
 ~4-4.5 GB, A/B arms ~3-4 GB, VAE-bench arms ~2 GB). Outputs $S/dec/<arm>/log.jsonl.
