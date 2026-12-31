@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~09:50 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~10:15 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -41,7 +41,18 @@ always logged in Task 5; ec1028e `Task5Config.sr_tag` (second SR arm in sr_<tag>
 OVERRIDE + optional cell 8 (SR A/B, RUN_SR_AB = False), tools/make_notebooks.py re-synced with the notebooks
 (earlier commits had edited 01/02/03/05 directly) + test_notebooks_are_what_their_generator_writes: EDIT
 NOTEBOOKS ONLY THROUGH tools/make_notebooks.py, then run it.
-Full suite after ec1028e: 70 passed (157 s, 2 threads).
+2e2a6d2 / a121335 report: A65 result, V_resize step 1000; Task 5 windows recompute the EMA memory from the
+window's first frame (7-frame memory), slide_rollout docstring. 905e35e `bench/vae_cost.py --up`:
+resize up-sampler cost (Task 5 VAE decoder fwd 46.2 -> 67.7 GFLOP/image, +47%; training step 425 -> 497 GFLOP,
++17%; CPU time +4%; bench scale ~+8%/step, so V0 at step ~2160 = V_resize at 2000 in compute). 59f1056 report rules line
+lists every pre-trained network use (LPIPS loss, DINOv2 critic in Task 4, ResNet-18 bench metrics). 30eac18
+CLIP-space FD: `common.eval_judge`; Task 4 `fd_clip_1024`, Task 5 `image_fd_clip_1024` (Kynkaanniemi et al.,
+ICLR 2023, arXiv 2203.06026: Inception FID moves with ImageNet class statistics, worst on FFHQ = Task 4's data);
+first Task 4 end-to-end test (`test_task4_smoke_run_scores_its_images_in_a_second_feature_space`); run-plan step 5
+gets a baseline eval of the existing Task 4 checkpoints (rename eval -> eval_run1 first).
+transformers 5.27.1 is now installed in the venv (the real CLIP B/32 path was checked on CPU).
+Full suite after the CLIP-space commit: 71 passed (196 s, OMP_NUM_THREADS=1). Run tests with
+OMP_NUM_THREADS=1 while benches run: with default threads one smoke test took 155 s instead of 12 s.
 
 ## Running jobs ($S = /tmp/claude-0/s/896917236125/scratchpad; the scratchpad survived one worker restart)
 After a worker restart (all background jobs die), run `cd $S && setsid nohup ./relaunch.sh > relaunch.log 2>&1
@@ -58,12 +69,8 @@ running in the priority order of $S/cpu_prio.txt; one-off python processes take 
   VAE configs of fresh runs (Task 3's VAE stage, Task 5 `_vae_stage()`), NOT the VAEConfig default: Colab
   checkpoints predate the field (712b8fb), so load_vae would rebuild them with the wrong up-sampler
   (test_world.py pins the default for that reason).
-- pan/A65 (wm_pan_bench --max_frames 65, 3000 steps): Task 2 proxy with a strong copy baseline. Test t+1 after 42
-  context frames (copy 0.0223): window (the fix) 0.0198 at step 250 -> 0.0150-0.0152 at 2500-3000 (32% better
-  than copy); absolute positions (Colab's evaluation) 0.0208 -> best 0.0204 (step 750) -> 0.0231 at 3000 (worse
-  than copy, rising with training: the Colab symptom). Val minimum 0.0132 at step 2500. At 09:45 it was in its
-  final 41-step rollout scoring; result.json then holds final_roll_win/abs and best_roll_win.
-- t1/C_ctrl (gan_bench --classes 100, 4000 steps; resumes at 3000; paused until a slot frees);
+- pan/A65: DONE (result in the report, Task 2, and evidence.md).
+- t1/C_ctrl (gan_bench --classes 100, 4000 steps; resumed at 3000, running since ~09:45, step 3361 at 09:54);
   t1_chain.sh starts t1/C_trans (--transition 0.1 0.3) when C_ctrl ends. Compare: `python bench/show.py
   "$S/t1/C_*/log.jsonl"`.
 - t3/V_crop32 (vae_bench, V0's args + `--crop 32 --steps 12000 --eval_every 1000`): started by $S/vcrop_watch.sh
