@@ -952,3 +952,62 @@ def test_task4_smoke_run_scores_its_images_in_a_second_feature_space(tmp_path, m
     final = json.loads((run / "eval" / "final_metrics.json").read_text())
     assert math.isfinite(final["fid_1024"]) and math.isfinite(final["fd_clip_1024"]) and final["fd_clip_1024"] > 0
     assert "fd_clip_1024" in (run / "eval" / "report.md").read_text()
+
+
+def test_vae_adversarial_backward_matches_the_reference_with_one_pass_through_lpips_and_the_critic():
+    """train_vae's adaptive weight (VQGAN) needs the gradients of the reconstruction loss and of the adversarial
+    loss at the decoder's last layer. adaptive_weight took them with autograd.grad from the losses, so every step
+    with the critic on ran the backward pass through LPIPS-VGG and through the critic twice (once more in
+    loss.backward()): 44 of 469 GFLOP per 256 px image (bench/vae_cost.py). vae_backward takes each loss's
+    gradient at x_rec once, gets both last-layer gradients from it through the last layer alone, and sends the
+    combined gradient on into the VAE: the same weight and the same parameter gradients."""
+    import torch.nn.functional as F
+
+    from cocogoat.losses import rpgan_g_loss
+    from cocogoat.losses.perceptual import PerceptualLoss
+    from cocogoat.models.gan2d import Discriminator, DiscriminatorConfig
+    from cocogoat.tasks.task2_world import adaptive_weight, vae_backward
+
+    class Count(torch.autograd.Function):  # counts backward passes through a branch
+        n: dict = {}
+
+        @staticmethod
+        def forward(ctx, t, key):
+            ctx.key = key
+            return t.view_as(t)
+
+        @staticmethod
+        def backward(ctx, g):
+            Count.n[ctx.key] = Count.n.get(ctx.key, 0) + 1
+            return g, None
+
+    torch.manual_seed(0)
+    vae = VAE(VAEConfig(channels=(8, 16), blocks=(1, 1), mid_blocks=1, heads=2, expansion=2.0, latent_channels=4))
+    D = Discriminator(DiscriminatorConfig(resolution=32, channels={32: 8, 16: 8, 8: 8, 4: 8}, blocks=1, attn_res=(),
+                                          heads=1, expansion=2.0)).requires_grad_(False)
+    lpips = PerceptualLoss("cpu", random_weights=True)
+    x = torch.rand(2, 3, 32, 32) * 2 - 1
+
+    def losses():
+        torch.manual_seed(1)  # the same posterior sample in both passes
+        x_rec, mean, logvar, z = vae(x)
+        x_rec = x_rec.float()
+        nll = (x - x_rec).abs().mean() + Count.apply(lpips(x_rec, x), "lpips")
+        reg = 1e-3 * kl_divergence(mean, logvar) + 0.5 * (vae.decode(F.avg_pool2d(z, 2)) - F.avg_pool2d(x, 2)).abs().mean()
+        g_adv = rpgan_g_loss(D(x).detach(), Count.apply(D(x_rec), "critic"))
+        return x_rec, nll, reg, g_adv
+
+    x_rec, nll, reg, g_adv = losses()
+    w_ref = adaptive_weight(nll, g_adv, vae.decoder.out.weight) * 0.1
+    (nll + reg + w_ref * g_adv).backward()
+    ref = {k: p.grad.clone() for k, p in vae.named_parameters()}
+    assert Count.n == {"lpips": 2, "critic": 2}
+
+    vae.zero_grad(set_to_none=True)
+    Count.n = {}
+    x_rec, nll, reg, g_adv = losses()
+    w = vae_backward(x_rec, nll, reg, g_adv, vae.decoder.out.weight, 0.1)
+    assert Count.n == {"lpips": 1, "critic": 1}
+    assert torch.allclose(w, w_ref, rtol=1e-5) and float(w) > 0
+    for k, p in vae.named_parameters():
+        assert torch.allclose(p.grad, ref[k], rtol=1e-5, atol=1e-8), (k, (p.grad - ref[k]).abs().max())

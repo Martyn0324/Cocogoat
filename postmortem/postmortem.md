@@ -405,8 +405,9 @@ look better than the VAE's reconstructions: rFID 51 at 256 px, blur, and seams a
 7.5k steps (1.5 h); Task 3's needed 39.5k to lose its seams.
 1. Longer VAE budget (run plan step 3). Seams: `VAEConfig.up = "resize"` if its A/B confirms it (running).
 2. Train the VAE on 128 px random crops of the 256 px frames: ~4x cheaper steps, so ~4x more steps per hour.
-   *Measured* (`bench/vae_cost.py`, per 256 px image and step, critic on): 425 GFLOPs, of which the VAE's own
-   forward and backward is 55%, LPIPS-VGG 28%, the EQ term 8% and the critic 9%; on CPU the VAE takes 67% of the
+   *Measured* (`bench/vae_cost.py`, per 256 px image and step, critic on, with the adaptive-weight fix below):
+   425 GFLOPs, of which the VAE's own forward and backward is 55%, LPIPS-VGG 28%, the EQ term 8% and the critic
+   9%; on CPU the VAE takes 67% of the
    time (its depthwise convolutions and norms do little arithmetic per byte). Every part scales with the pixel
    count. (A first version said 895 GFLOPs and 71%: torch's FLOP formula for convolution backward leaves out
    `groups`, so it counted each depthwise weight gradient C times over; the bench now counts it correctly.) The encoder and decoder are ConvNeXt blocks with
@@ -415,11 +416,23 @@ look better than the VAE's reconstructions: rFID 51 at 256 px, blur, and seams a
    `Task2Config.vae_crop` (default 0 = whole frames; the critic is built at the crop size; evaluation, samples
    and latent statistics use whole frames). The A/B at equal compute is running (32 px crops of the 64 px bench
    images with 4x the steps, against V0).
-   Also *measured*, unexplained: on Colab the critic's start lowered the rate from 1.83 to 1.27 it/s (+44% time
-   per step) while adding ~10% of the FLOPs, so the critic step runs well below the rest of the step's
-   efficiency (itself low: ~23 TFLOP/s of matmul/conv work before the critic). Candidates (not checked): the double-backward-safe attention in the critic (no fused
-   kernel), DiffAugment's memory-bound ops, the R1/R2 pass. A `torch.profiler` trace of a few steps on Colab
-   would tell.
+   Also *measured*: on Colab the critic's start lowered the rate from 1.83 to 1.27 it/s (+44% time per step).
+   - Part of the cause, found and fixed (*tested*). The critic phase added 83 GFLOPs per image (386 -> 469,
+     +22%), not the ~10% an earlier version of this report said: that count left out the adaptive weight. Its
+     two `autograd.grad` calls ran the backward passes through LPIPS-VGG and the critic a second time, on top of
+     `loss.backward()`: 44 GFLOPs, the largest critic-phase part.
+   - The fix: `vae_backward` takes each loss's gradient at the reconstruction once. It reads both last-layer
+     gradients from them through the last layer alone, then sends the combined gradient on into the VAE.
+     Tested: the same weight and parameter gradients, with one pass through LPIPS and the critic instead of
+     two (a mutation that drops the adversarial gradient fails the test).
+   - The critic phase now adds 39 GFLOPs (+10%): 425 instead of 469 per image, and 7% less CPU time in the
+     same bench run. It is in `train_vae`, so the VAE stages of Tasks 2, 3 and 5 all get it.
+   - *Expected* on Colab: ~9% faster critic-phase steps (~1.27 -> ~1.4 it/s), if those passes ran at the step's
+     average speed. This is an estimate; the `it_per_s` in the VAE log will tell.
+   - Still unexplained: time +44% against FLOPs +22%. So the critic parts run below the rest of the step's
+     efficiency (~23 TFLOP/s of matmul/conv work before the critic, ~19 after). Candidates, not checked: the
+     double-backward-safe attention in the critic (no fused kernel), DiffAugment's memory-bound ops, the R1/R2
+     pass. A `torch.profiler` trace of a few steps on Colab would tell.
 3. Train the SR on decoded frames: input decode(encode(real 256 px frame)), target the real 1024 px frame. In
    Task 5 the SR only ever sees decoder outputs, which carry the decoder's own errors (lost fine texture, seams on
    its 8 px latent cells). Its SR is trained on degrade() of real frames instead: a mild blur (sigma <= 1.2 px at
@@ -480,6 +493,9 @@ motion's conditioning together: expression, colours, strokes and background cann
 - Optional asymmetric VAE (`VAEConfig.decoder_channels/decoder_blocks`): a wider decoder with the same latent
   space, as in Zhu et al., "Designing a Better Asymmetric VQGAN for StableDiffusion" (arXiv 2306.04632), where a
   heavier decoder gives more detailed recovery while the encoder is kept.
+- VAE stage (`train_vae`, shared by Tasks 2, 3 and 5): the adaptive weight no longer repeats the backward
+  passes through LPIPS-VGG and the critic (`vae_backward`; tested: the same weight and gradients). Steps with
+  the critic on cost 425 instead of 469 GFLOPs per 256 px image (Task 5 review, "Image quality" item 2).
 - Tasks 4 and 5: a second feature space for the final Frechet distance (CLIP B/32, `fd_clip_1024`), since
   Inception FID can move with ImageNet class statistics alone (Task 4, measurement caveat). Task 4 now also has
   an end-to-end smoke test.

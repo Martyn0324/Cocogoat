@@ -231,10 +231,36 @@ def load_banks(cfg: Task2Config, device: torch.device, rd: RunDir
 # --------------------------------------------------------------------------------------
 
 def adaptive_weight(nll: torch.Tensor, g_loss: torch.Tensor, last_layer: torch.Tensor) -> torch.Tensor:
-    """VQGAN: balance adversarial and reconstruction gradients at the decoder's last layer."""
+    """VQGAN: balance adversarial and reconstruction gradients at the decoder's last layer.
+
+    The reference definition. train_vae uses vae_backward, which gives the same weight and gradients for less."""
     g1 = torch.autograd.grad(nll, last_layer, retain_graph=True)[0]
     g2 = torch.autograd.grad(g_loss, last_layer, retain_graph=True)[0]
     return (g1.norm() / (g2.norm() + 1e-4)).clamp(0.0, 1e4).detach()
+
+
+def vae_backward(x_rec: torch.Tensor, nll: torch.Tensor, reg: torch.Tensor, g_loss: torch.Tensor,
+                 last_layer: torch.Tensor, adv_weight: float) -> torch.Tensor:
+    """Backward pass of nll + reg + w * g_loss, where w = adv_weight * adaptive_weight(nll, g_loss, last_layer)
+    (detached). Gives the same gradients as adaptive_weight() followed by .backward(), and returns w.
+
+    nll and g_loss reach the parameters only through x_rec; reg holds the terms that do not (the KL, the EQ
+    term). adaptive_weight() differentiates each loss down to the last layer, and .backward() then runs the same
+    LPIPS-VGG and critic passes again: two backward passes through each per step (44 of 469 GFLOP per 256 px
+    image; bench/vae_cost.py). Here each loss's gradient at x_rec is taken once (and its graph freed). Both
+    last-layer gradients then follow from it through the last layer alone, and the combined gradient goes on into
+    the VAE."""
+    d_nll = torch.autograd.grad(nll, x_rec)[0]
+    d_adv = torch.autograd.grad(g_loss, x_rec)[0]
+    g1 = torch.autograd.grad(x_rec, last_layer, d_nll, retain_graph=True)[0]
+    g2 = torch.autograd.grad(x_rec, last_layer, d_adv, retain_graph=True)[0]
+    w = (g1.norm() / (g2.norm() + 1e-4)).clamp(0.0, 1e4).detach() * adv_weight
+    tensors, grads = [x_rec], [d_nll + w * d_adv]
+    if reg.requires_grad:
+        tensors.append(reg)
+        grads.append(torch.ones_like(reg))
+    torch.autograd.backward(tensors, grads)
+    return w
 
 
 def train_vae(cfg: Task2Config, train: ClipBank, test: ClipBank, device: torch.device, run_dir: Path) -> Path:
@@ -305,7 +331,7 @@ def train_vae(cfg: Task2Config, train: ClipBank, test: ClipBank, device: torch.d
             kl = kl_divergence(mean, logvar)
             beta = cfg.kl_weight * min(1.0, progress / max(cfg.kl_warmup, 1e-8))
             nll = rec + cfg.lpips_weight * lp
-            loss = nll + beta * kl
+            reg = beta * kl  # the loss terms that do not pass through x_rec
             stats = {"rec_l1": float(rec), "lpips": float(lp), "kl": float(kl), "beta": beta, "lr": lr,
                      "post_std": float((0.5 * logvar).exp().mean())}
             if cfg.eq_weight > 0 and torch.rand(()) < cfg.eq_prob:
@@ -314,9 +340,10 @@ def train_vae(cfg: Task2Config, train: ClipBank, test: ClipBank, device: torch.d
                     x_half = vae.decode(F.avg_pool2d(z, 2)).float()
                 target = F.interpolate(x, scale_factor=0.5, mode="bilinear", antialias=True, align_corners=False)
                 eq = (x_half - target).abs().mean() + cfg.lpips_weight * lpips(x_half, target)
-                loss = loss + cfg.eq_weight * eq
+                reg = reg + cfg.eq_weight * eq
                 stats["eq"] = float(eq)
             adv_on = progress >= cfg.adv_start
+            opt.zero_grad(set_to_none=True)
             if adv_on:
                 for p in D.parameters():
                     p.requires_grad_(False)
@@ -324,11 +351,10 @@ def train_vae(cfg: Task2Config, train: ClipBank, test: ClipBank, device: torch.d
                     lr_ = D(critic.encode({"img": x})["img"]).detach()
                     lf_ = D(critic.encode({"img": x_rec})["img"])
                 g_adv = rpgan_g_loss(lr_, lf_)
-                w = adaptive_weight(nll, g_adv, vae.decoder.out.weight) * cfg.adv_weight
-                loss = loss + w * g_adv
+                w = vae_backward(x_rec, nll, reg, g_adv, vae.decoder.out.weight, cfg.adv_weight)
                 stats.update(g_adv=float(g_adv), adv_w=float(w))
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
+            else:
+                (nll + reg).backward()
             torch.nn.utils.clip_grad_norm_(vae.parameters(), 1.0)
             opt.step()
             if adv_on:

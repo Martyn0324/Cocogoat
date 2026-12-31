@@ -28,6 +28,7 @@ from cocogoat.models.vae import VAE
 from cocogoat.tasks.task5_world_gan import _vae_stage
 from cocogoat.losses import rpgan_g_loss
 from cocogoat.tasks.task1_gan64 import PixelCritic
+from cocogoat.tasks.task2_world import adaptive_weight
 from cocogoat.train.adversarial import AdversarialTrainer, CriticSlot, make_adam
 
 
@@ -111,9 +112,42 @@ def main() -> None:
     def d_part(step):
         trainer.d_step({"img": x}, {"img": x_rec}, None, step)
 
+    # adaptive_weight (VQGAN) takes the gradients of the reconstruction loss and of the adversarial loss at the
+    # decoder's last layer: two extra backward passes per step once the critic is on, through LPIPS-VGG and
+    # through the critic (input gradients only), on top of loss.backward(). The forward graph is built once here
+    # (its cost is in the parts above); the part below counts only the two autograd.grad calls. Neither gradient
+    # passes the decoder's last layer, so only that layer is in the graph (the rest would only hold memory).
+    for p_ in D.parameters():
+        p_.requires_grad_(False)
+    last_in = {}
+    hook = vae.decoder.out.register_forward_hook(lambda m, inp, out: last_in.__setitem__("a", inp[0].detach()))
+    with torch.no_grad():
+        vae(x)
+    hook.remove()
+    x_rec_g = vae.decoder.out(last_in["a"])
+    nll_g = (x - x_rec_g).abs().mean() + cfg.lpips_weight * lpips(x_rec_g, x)
+    g_adv_g = rpgan_g_loss(D(critic.encode({"img": x})["img"]).detach(), D(critic.encode({"img": x_rec_g})["img"]))
+    for p_ in D.parameters():
+        p_.requires_grad_(True)
+
+    def adaptive_part():
+        adaptive_weight(nll_g, g_adv_g, vae.decoder.out.weight)
+
+    # train_vae now uses vae_backward: each loss's gradient at x_rec is taken once, as part of the backward pass
+    # the step needs anyway, and the two last-layer gradients follow from those through the last layer alone.
+    # So its only extra work is the part below (the same weight and gradients: test_world.py).
+    d_nll_g = torch.autograd.grad(nll_g, x_rec_g, retain_graph=True)[0]
+    d_adv_g = torch.autograd.grad(g_adv_g, x_rec_g, retain_graph=True)[0]
+
+    def adaptive_from_xrec_part():
+        torch.autograd.grad(x_rec_g, vae.decoder.out.weight, d_nll_g, retain_graph=True)
+        torch.autograd.grad(x_rec_g, vae.decoder.out.weight, d_adv_g, retain_graph=True)
+
     parts = [("VAE fwd+bwd", vae_part, 1.0), ("LPIPS-VGG (x_rec, x)", lpips_part, 1.0),
              (f"EQ term (x eq_prob {cfg.eq_prob})", eq_part, cfg.eq_prob),
              ("G adversarial pass", g_adv_part, 1.0),
+             ("adaptive weight (2 grads)", adaptive_part, 1.0),
+             ("  same, vae_backward (now)", adaptive_from_xrec_part, 0.0),
              ("critic step, no reg", lambda: d_part(1), 1.0 - 1.0 / 4),
              ("critic step + R1/R2", lambda: d_part(4), 1.0 / 4)]
     rows = []
@@ -128,8 +162,12 @@ def main() -> None:
             times.append((time.perf_counter() - t) / args.batch)
         rows.append((name, weight, flops, statistics.median(times)))
         vae.zero_grad(set_to_none=True)
-    pre = [r for r in rows if not r[0].startswith(("G adv", "critic"))]
-    for label, sel in (("before the critic starts", pre), ("after (critic on)", rows)):
+    new_row = "  same, vae_backward (now)"
+    pre = [r for r in rows if not r[0].startswith(("G adv", "adaptive", "critic", new_row))]
+    old = [r for r in rows if r[0] != new_row]
+    now = [(n, 1.0 if n == new_row else w, f, t) for n, w, f, t in rows if not n.startswith("adaptive")]
+    for label, sel in (("before the critic starts", pre), ("after (critic on), adaptive_weight + loss.backward()", old),
+                       ("after (critic on), vae_backward (train_vae now)", now)):
         tf = sum(w * f for _, w, f, _ in sel)
         tt = sum(w * t for _, w, _, t in sel)
         print(f"\n== {label}: {tf / 1e9:.1f} GFLOP and {tt:.2f} s CPU per image (weighted by how often each runs)")
