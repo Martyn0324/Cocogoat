@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~14:25 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~15:20 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -83,7 +83,11 @@ report, notebook 01 comment and write-up name the override for a collapse rerun.
 32 of 64 px; e2e test records every VAE batch's crop; mutation caught); report (results row 5, run plan step 3,
 root cause 3, expected result, "Image quality" item 2, Task 3 lever (e)), evidence, notebook 05 + write-up.
 Suite: 84 passed. 13a019a archiving test covers crop changes (85 tests). d2a97b8 gamma A/B result + crop
-6000/7000; c6fcf74 run plan overrides; 7d83bec Task 3 write-up. NEXT COMMIT (this checkpoint's): crop 8000.
+6000/7000; c6fcf74 run plan overrides; 7d83bec Task 3 write-up; 9690b0e crop 8000; 4e0b745 bench import
+cleanup; a9a1bae checkpoint; 1b1fea4 evidence "f8 VAE: up-sampler and crop A/B" (interim, step 1000).
+pyflakes (scratch venv $S/ipy_env) on the session's files: the "undefined name" reports in task4_hires.py and
+task5_world_gan.py are false positives (names deleted by `del` after the closures' last calls; no closure
+escapes); the rest are unused imports in older code, left alone.
 Full suite after 2e1bc7f: 74 passed (203 s, OMP_NUM_THREADS=1); after 9357f6c: 79 passed. Run tests with
 OMP_NUM_THREADS=1 while benches run: with default threads one smoke test took 155 s instead of 12 s.
 
@@ -127,6 +131,10 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   with seams.json (cells 8, 4, 2), stops each at 2000. Question: does the f4 result (resize sharper, no seams)
   transfer to f8, the latent shape Tasks 3 and 5 use? Compare psnr/lpips/fd at equal steps (compute differs
   by the decoder's up-sampling cost: see vae_cost.py --up) and the seam ratios.
+  STEP 1000 (in evidence.md): sub 16.91 dB / 0.314 / FD 1797, seams c8 1.75/1.80; res 18.44 / 0.270 / 572,
+  c8 1.04/0.88 but c2 0.77/0.74 (2 px rows/columns 25% smoother: check at 2000). Table: `python $S/v8table.py`.
+  After step 2000: finish the evidence section, then report Task 3 root cause 2(d) ("transfer untested") and
+  Task 5 root cause 4 ("Not tested: ... f8"), and the CHECKPOINT.
 - PREPARED, NOT COMMITTED (patch $S/task3_crop.patch and `git stash` "task3-crop-prepared"; tests pass, a mutation to
   0 is caught): Task 3 `_vae_stage_defaults()` gets `c.vae_crop = 32` (comment: ~3x fewer FLOPs over the schedule,
   vae_cost.py --task 3: 7.0 / 13.8 vs 28.2 / 38.0 GFLOPs per image before / after the critic), smoke_config
@@ -152,12 +160,11 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   compare the source's shape or mtime.
 
 ## Next steps
-1. When results land, fill the "running" items in postmortem.md: Task 2 pan proxy (abs vs win at c42 in the
-   strong-copy regime; validation-chosen checkpoint vs copy); Task 3 L_def vs L_hold (also decides whether Task 5
-   should stop decaying gamma_lat / gamma_T 1.0 -> 0.1, Task 3's failure pattern); V_crop32; S_sub vs S_res.
-   (Done: seams A/B -> resize; Task 1 C_ctrl vs C_trans -> transition ported, on in the notebook.)
+1. When results land, fill the "running" items in postmortem.md: V8 (f8 up-sampler; Task 3 crops), L_lat
+   (Task 5's latent-critic schedule), S_sub vs S_res. (Done: pan proxy, L_hold vs L_def, V_crop32, seams A/B,
+   Task 1 C_ctrl vs C_trans.)
 2. Optional benches (CPU-cheap first): SR with a 1x1 conv before the last pixel shuffle (sr_bench; -24% SR
-   FLOPs, quality unknown); VAE crop training at equal compute (needs a crop option in train_vae).
+   FLOPs, quality unknown).
 3. Full pytest before the final commit.
 4. Memory: the benches hold ~2.8 GB (each latent-GAN bench), ~1.8 GB (VAE bench), ~1.4 GB (pan), ~1.5 GB (GAN
    bench); keep the total under ~12 GB before starting anything else (pytest adds ~1.5 GB).
