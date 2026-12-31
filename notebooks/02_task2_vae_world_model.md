@@ -27,7 +27,7 @@ After training, the per-channel latent mean and std are stored, and the world mo
 
 ```mermaid
 flowchart LR
-  subgraph In["Input per frame t (window of last 16 frames)"]
+  subgraph In["Input per frame t (window of the last 15 frames)"]
     ZT["z_t (8x8x16)"]
     M1["EMA a=0.5 (~2 frames)"]
     M2["EMA a=0.9 (~10 frames)"]
@@ -47,7 +47,9 @@ flowchart TB
 ```
 
 The memory has two parts:
-- **Very short term:** exact attention over the last 16 latents.
+- **Very short term:** exact attention over the last 15 latents. Training clips have 16 frames and the last
+  one is only a target, so temporal positions 0..14 are the ones training supervises; the window never uses
+  any other position.
 - **Short to medium term:** three EMA channels, which carry information beyond the window.
 
 The surprise-gated long-term buffer from the ViVAE notes is not implemented.
@@ -58,13 +60,18 @@ The VAE is scored with rPSNR, rSSIM, LPIPS and rFID. The world model is scored o
 - Latent MSE.
 - Decoded PSNR, SSIM and LPIPS.
 
+The best world-model checkpoint is chosen on a **validation block** cut from the end of the training frames (on
+shot boundaries); the test clips only report (`report_best_val.md`; `report.md` is the final model).
+
 Every number is compared with the **copy-last-frame baseline**: a model that has not learned motion cannot beat it. Rollouts are saved as a PNG grid and as a GIF, with real frames above the model's frames and context and generated frames marked.
 
 ## Known limitation
 
 Rollouts degrade suddenly once they go much past the training clip length of 16 frames. The causes:
 - Exposure bias: the model practises only 3 self-rollout steps in training.
-- Temporal positions that were never trained.
+- Temporal positions that were never trained (fixed after the first Colab run: the window used to be
+  `eval_context + 1` frames, so every evaluation prediction came from an untrained position; see
+  `postmortem/postmortem.md`).
 - MSE, which averages the possible futures into blur.
 
 Remedies to try: a rollout curriculum, relative time embeddings, a stochastic or adversarial predictor (Task 5 uses one), and the long-term memory.

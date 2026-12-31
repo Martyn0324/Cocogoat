@@ -461,7 +461,7 @@ def test_task2_sizes_the_world_model_window_to_the_training_clips(tmp_path):
 
     cfg = t2.smoke_config(t2.Task2Config())
     cfg.run_root, cfg.dataset, cfg.device, cfg.stage = str(tmp_path), "mmnist", "cpu", "all"
-    cfg.max_steps = 2
+    cfg.max_steps, cfg.eval_minutes = 2, 1e9  # only the final evaluation (it writes wm_best.pt)
     t2.run(cfg)
     best = torch.load(tmp_path / "mmnist" / "wm" / "wm_best.pt", map_location="cpu", weights_only=False)
     assert best["wm_config"]["max_frames"] == cfg.clip_len - 1

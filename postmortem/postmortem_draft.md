@@ -39,10 +39,15 @@ Hypotheses tested and rejected:
   (relative error 1e-4).
 - An unconditional 32 px bench (same trainer, critic, schedules, augmentation) does not collapse in 6000 steps.
 
-OPEN: conditioning. Shahbazi et al. (ICLR 2022, arXiv 2201.06578) report that class-conditional GANs trained with
-few images per class collapse within classes while unconditional ones on the same data do not, and fix it by
-starting unconditional and phasing the condition in. Bench runs: 20 and 100 pseudo-classes on 2,000 images vs the
-unconditional baseline.
+OPEN: conditioning. Shahbazi et al., "Collapse by Conditioning: Training Class-conditional GANs with Limited
+Data" (arXiv 2201.06578, ICLR 2022): with few images per class (their sets: 20 classes x ~100 images), conditional
+GANs collapse within classes where unconditional ones do not; they start unconditional and phase the condition in:
+G(S(z) + lambda_t E(c)), critic loss L_uc + lambda_t L_c with separate unconditional and class branches, lambda_t
+ramping 0 -> 1 linearly between T_s and T_e (verified on the arXiv HTML; the units of T_s = 2k, T_e = 4k are not
+stated there). Evidence against it being Task 1's cause: Task 1 had 45,935 images in 100 CLIP k-means classes
+(~460 per class on average, unequal), above the paper's regime, and Task 3 trained on the same images and labels
+without within-class collapse. Bench: k-means pseudo-classes on 2,000 images, conditional control vs transitional
+(two-branch objective as in the paper).
 
 ## Task 3
 
@@ -68,6 +73,11 @@ Evidence (Colab, 15.9k steps):
   critic generator loss 1.6 -> 4.4). The base weight is 0.1; the LDM KL-autoencoder configs use 0.5
   (autoencoder_kl_32x32x4.yaml and _64x64x3.yaml: disc_weight 0.5, kl_weight 1e-6, disc_start 50001).
   Evaluations now report the decoder ceiling at the evaluation's own sample size (vae_floor_*).
+- VAE training log (2 h, batch 128): 39.5k steps; throughput halves when the adversarial term starts (8.1 -> 4.1
+  it/s at 35% of the budget), so the last 65% of the time buys ~19k steps. Training LPIPS was still falling at the
+  end (0.0995 at 20k -> 0.076 at 39.5k, learning rate already at its 2e-5 floor): a longer budget would help; by
+  how much is a Colab question. The KL term is small (~3% of the loss; posterior std ~1% of the latent std), so it
+  is not a blur source.
 
 Numerical hygiene found while reading the trainer: RpGAN only sees real-fake logit differences, so nothing
 anchors the critic's output level (ProGAN added a drift penalty for the same property of WGAN). The Colab runs
@@ -80,14 +90,32 @@ the failures above is unknown.
 OPEN: bench A/B of gamma decayed vs held (running); VAE adversarial weight 0.1 vs 0.5 (running, forked from
 one step-1000 checkpoint so only the weight differs); OT term on/off; VAE f8 vs f4.
 
+## Task 4
+
+Base 256 px stage (FID 53.4 at 1 h -> 35.1 -> 22.9 -> 17.4 -> 14.8 -> 12.3 -> 11.15 -> final 11.06): still
+improving at the end, so its budget, not a defect, set the result. Critic logs (gamma_pix 30 -> 3, gamma_proj
+1 -> 0.1): pixel critic d_loss 0.25-0.4 early and 0.6-1.6 late (one spike of 2.9 at 31k), no divergence; the
+projection critic wins throughout (d_loss ~0.01, gap 5-7). Unlike Task 3, the pixel gamma never goes below 3, so
+there is no evidence for changing these schedules.
+
+Super-resolution stage (SRNet 1.09M parameters, critic 4.03M; 14,500 train / 500 validation images): validation
+PSNR 35.29 dB at step 8,073 against 34.02 for bicubic, then 34.4-34.9 once the adversarial term ramped up, final
+34.71; LPIPS flat at 0.167-0.170 (bicubic 0.304); training L1 flat at 0.025-0.033 from step 1k. A loss that
+stops falling after 1k steps points at capacity (or an over-hard degradation pipeline), not at the critic.
+OPEN: bench/sr_bench.py (16 -> 64 px, same SRNet and degrade()) default vs wider, and degradation off.
+
 ## Task 5
 
 VAE (task5/vae/vae_metrics.json): PSNR 25.7, LPIPS 0.187, rFID 51.2 (n = 2000), and visible horizontal seams at
-latent-cell boundaries (row-boundary jumps 1.34x the rest; columns 0.95x; real frames 1.01x). The up-sampling
-shortcut (channel repeat, then pixel shuffle; DC-AE style) treats rows and columns differently when it halves
-the channels: the two columns of each 2x2 block are copies, the two rows come from different channels. The
-encoder's shortcut mirrors this. A bench VAE early in training shows the column version of the artifact
-(column-boundary jumps 1.45x, rows 0.94x); that the asymmetry causes the trained Task 5 row seams is not shown.
+latent-cell boundaries (row-boundary jumps 1.34x the rest; columns 0.95x; real frames 1.01x). Its log shows why
+it is the weakest VAE of the project: at 256 px it ran 1.3-1.8 it/s and got 7,500 steps in its 1.5 h, against
+39.5k steps for Task 3's VAE (same architecture, 64 px). Training LPIPS was still falling ~0.01 per 500 steps at
+the end (0.213 at 4k -> 0.164 at 7.5k) with the learning rate already at its floor: undertrained.
+Seams: the up-sampling shortcut (channel repeat, then pixel shuffle; DC-AE style) treats rows and columns
+differently when it halves the channels (the two columns of each 2x2 block are copies, the two rows come from
+different channels). Bench VAEs show strong seams early in training, in either direction (one run: columns
+1.45x at step 1000; the current run: rows 1.33x at step 1000, matching Task 5), while Task 3's VAE ends nearly
+clean (1.05/1.07) after 39.5k steps. OPEN-SEAMS (bench checkpoints at 2000/3000 steps).
 
 The world-GAN stage ran out of memory on the first batch even with one training clip. Measured on CPU with a
 saved-tensor meter on the real configs, per clip in bf16: G 0.19 GB, world-model rollout 2.25 GB, 256 px decode

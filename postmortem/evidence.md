@@ -106,3 +106,15 @@ gamma rests on the Colab divergence (Task 3 image critic) plus these critic-heal
 - Fix: the model is only given clip_len - 1 frames (training forward on clip[:, :-1]; max_frames = clip_len - 1;
   rollouts slide that window, EMA memory carries older frames). Task 5 had the same issue in long generation
   (window = max_frames = ctx + roll, trained positions 0..ctx+roll-2): now max_frames = ctx + roll - 1.
+
+## Seams across bench checkpoints (bench/seam_check.py, 512 test images; 2026-12-31)
+- t3/V0 (f4 32,64,128, anime64_dedup), step 1000 (reconstruction only): cell 4 seam_v/h 0.997/1.327, cell 2
+  0.918/1.184; real 1.00. Row seams, the same direction and size as task5/vae (0.947/1.339). The earlier bench
+  VAE (2026-12-25, other data file) had column seams at step 1000 (1.45/0.94): the direction is not fixed by the
+  architecture. Task 3's VAE (same architecture as Task 5's, 39.5k steps at 64 px) ends nearly clean (1.05/1.07).
+- Task 5 VAE training log (Drive task5 vae/log.txt; 256 px, 9.78M params, D 4.03M): 7,500 logged steps in 1.5 h
+  (1.83 it/s, 1.27 it/s once the adversarial term starts at step ~3,300) against 39.5k steps for Task 3's VAE.
+  Train LPIPS 0.459 (500) -> 0.264 (2k) -> 0.213 (4k) -> 0.185 (6k) -> 0.164 (7.5k): still falling ~0.01 per 500
+  steps at the end, LR already at its 2e-5 floor. VAE critic wins (d_loss 0.73 -> 0.016-0.035, gap 4-4.6).
+  Holdout: PSNR 25.73, LPIPS 0.187, rFID 51.2, seams 0.947/1.339. Reading: undertrained (5x fewer steps than
+  Task 3's VAE), and the bench shows row seams of the same size early in training.
