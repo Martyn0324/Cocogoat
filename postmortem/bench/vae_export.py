@@ -1,7 +1,7 @@
 """Export a vae_bench resume.pt (mid-training) to the vae.pt format load_vae reads, with fitted latent stats."""
 import argparse, dataclasses, json, sys
 from pathlib import Path
-import numpy as np, torch, torch.nn.functional as F
+import numpy as np, torch
 sys.path.insert(0, "/home/user/Cocogoat")
 from cocogoat.models.vae import VAE, VAEConfig
 
