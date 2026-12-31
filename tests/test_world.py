@@ -664,16 +664,40 @@ def test_latent_clip_bank_gives_the_latents_of_encoding_each_sampled_clip():
 
 def test_task5_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
     """Offline Task 5 on tiny synthetic clips: data -> VAE -> world GAN (pre-encoded latents, KV-cached rollouts,
-    context loss) -> SR -> final evaluation with videos."""
+    context loss) -> SR -> final evaluation with videos.
+
+    Also: no VAE call of the world-GAN stage takes more than vae_chunk frames. Its evaluation used to encode 256
+    held-out clips x 12 frames in one call (~340 GiB at 256 px: the encoder peaks at ~115 MiB per frame), which
+    tiny smoke data cannot show by itself, so the run uses vae_chunk = 2."""
     import json
 
     import cocogoat.tasks.task5_world_gan as t5
     from cocogoat.data.inter4k import make_fake_clips
+    from cocogoat.models.vae import VAE
 
     monkeypatch.setattr(t5, "LOCAL_CACHE", tmp_path / "cache")  # the decoded-clip cache is keyed by clip count
+    seen = {"on": False, "max": 0, "calls": 0}
+    for name in ("encode_normalized", "decode_normalized"):
+        def wrapped(self, x, *a, _orig=getattr(VAE, name), **k):
+            if seen["on"]:
+                seen["max"], seen["calls"] = max(seen["max"], x.shape[0]), seen["calls"] + 1
+            return _orig(self, x, *a, **k)
+        monkeypatch.setattr(VAE, name, wrapped)
+    train_worldgan = t5.train_worldgan
+
+    def watched(*a, **k):
+        seen["on"] = True
+        try:
+            return train_worldgan(*a, **k)
+        finally:
+            seen["on"] = False
+
+    monkeypatch.setattr(t5, "train_worldgan", watched)
     make_fake_clips(tmp_path / "clips", n=4, frames=60, size=(160, 96))
     run = tmp_path / "run"
-    t5.main(["--smoke", "--local_clips", str(tmp_path / "clips"), "--run_dir", str(run), "--device", "cpu"])
+    t5.main(["--smoke", "--local_clips", str(tmp_path / "clips"), "--run_dir", str(run), "--device", "cpu",
+             "--override", json.dumps({"vae_chunk": 2})])
+    assert seen["calls"] > 0 and seen["max"] <= 2, seen
     rows = [json.loads(line) for line in (run / "worldgan" / "metrics.jsonl").read_text().splitlines()]
     train = [r for r in rows if r.get("kind") == "train"]
     assert train and all(r["wm_mse_ctx"] > 0 and math.isfinite(r["wm_mse"]) for r in train)

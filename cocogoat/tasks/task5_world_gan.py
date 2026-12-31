@@ -165,6 +165,9 @@ class Task5Config:
     amp: bool = True
     grad_checkpoint: bool = True           # recompute world-model / decoder activations in backward (memory)
     precompute_latents: bool = True        # encode the training frames (and mirror images) once, not every step
+    vae_chunk: int = 64                    # frames per VAE call without gradients: the encoder and decoder each peak
+    #                                        at ~115 MiB per 256 px frame (CPU, bf16), so evaluating 256 clips x 12
+    #                                        frames in one call would need ~340 GiB
     # ---- SR (Task 4 trainer on Inter4K HR frames) ----
     sr: SRConfig = field(default_factory=SRConfig)
     sr_hours: float = 2.0
@@ -318,7 +321,8 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             # instead of uint8 frames (950 x 72 frames at 256 px: 13.4 GB of frames, 4.5 GB of fp16 latents).
             t0 = time.time()
             with autocast(device, cfg.amp):
-                bank = LatentClipBank(_Rows(low, train_idx), seg[train_mask], vae.encode_normalized, device)
+                bank = LatentClipBank(_Rows(low, train_idx), seg[train_mask], vae.encode_normalized, device,
+                                      chunk=cfg.vae_chunk)
             rd.print(f"encoded {len(bank)} training frames (+ mirror images) in {time.time() - t0:.0f} s: "
                      f"{bank.nbytes() / 2**30:.2f} GB of latents")
         else:
@@ -369,12 +373,19 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
 
         def encode(clips):  # (B,T,3,H,W) -> (B,T,C,h,w) normalised latents (posterior means)
             b, t = clips.shape[:2]
+            x, k = clips.flatten(0, 1), cfg.vae_chunk
             with torch.no_grad(), autocast(device, cfg.amp):
-                z = vae.encode_normalized(clips.flatten(0, 1))
-            return z.float().view(b, t, lc, ls, ls)
+                z = torch.cat([vae.encode_normalized(x[i:i + k]).float() for i in range(0, len(x), k)])
+            return z.view(b, t, lc, ls, ls)
 
-        def decode(z):
+        def decode(z):  # training decodes: one call (the generated frames need gradients)
             return vae.decode_normalized(z)
+
+        @torch.no_grad()
+        def decode_nograd(z):  # evaluation and samples: in chunks of vae_chunk frames, in [-1, 1]
+            k = cfg.vae_chunk
+            with autocast(device, cfg.amp):
+                return torch.cat([vae.decode_normalized(z[i:i + k]).float().clamp(-1, 1) for i in range(0, len(z), k)])
 
         def clip_cond(starts_seg: torch.Tensor, perturbed: bool = True):
             c = emb_t[starts_seg]
@@ -477,7 +488,7 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                 with autocast(device, cfg.amp):
                     zi = G_img_e(torch.randn(b, lc, ls, ls, device=device),
                                  torch.randn(b, cfg.G_img.z_global_dim, device=device), c)
-                    fs.append(feat(decode(zi).float().clamp(-1, 1)).cpu().numpy())
+                fs.append(feat(decode_nograd(zi)).cpu().numpy())
             fs = np.concatenate(fs)
             rf = real_frame_feats()
             mu, s = gaussian_stats(rf)
@@ -492,15 +503,12 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                 copy = z[:, cfg.ctx - 1:cfg.ctx].expand_as(gt)
                 m["wm_latent_mse"] = (preds - gt).square().mean(dim=(0, 2, 3, 4)).tolist()
                 m["copy_latent_mse"] = (copy - gt).square().mean(dim=(0, 2, 3, 4)).tolist()
-                with autocast(device, cfg.amp):
-                    xp = decode(preds[:, -1]).float().clamp(-1, 1)
-                    xg = decode(gt[:, -1]).float().clamp(-1, 1)
+                xp, xg = decode_nograd(preds[:, -1]), decode_nograd(gt[:, -1])
                 m[f"wm_psnr_t{H}_vs_decoded_gt"] = float(psnr(xp, xg).mean())
                 pf = feat(xp).cpu().numpy()
                 m[f"wm_frame_kid_t{H}_x1000"] = kid(rf, pf, subset_size=min(1000, len(pf)))[0] * 1000
                 nr = min(4, preds.shape[0])
-                with autocast(device, cfg.amp):
-                    pd = decode(preds[:nr].flatten(0, 1)).float().clamp(-1, 1).view(nr, H, 3, cfg.low_res, cfg.low_res)
+                pd = decode_nograd(preds[:nr].flatten(0, 1)).view(nr, H, 3, cfg.low_res, cfg.low_res)
                 rows = []
                 for r in range(nr):  # per clip: real context + real future, then real context + predicted future
                     rows += [torch.cat([holdout[r, :cfg.ctx], holdout[r, cfg.ctx:]]),
@@ -583,8 +591,8 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                     c = c[torch.arange(16, device=device) % len(c)]
                     zi = E_img.model(torch.randn(16, lc, ls, ls, device=device),
                                      torch.randn(16, cfg.G_img.z_global_dim, device=device), c)
-                    save_grid(decode(zi).float().clamp(-1, 1), rd.path / "samples" / f"images_step{step:06d}.png",
-                              nrow=4, max_side=2048)
+                save_grid(decode_nograd(zi), rd.path / "samples" / f"images_step{step:06d}.png", nrow=4,
+                          max_side=2048)
                 clock.start()
             if timers[1]():
                 clock.pause()

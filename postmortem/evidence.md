@@ -163,6 +163,20 @@ gamma rests on the Colab divergence (Task 3 image critic) plus these critic-heal
   worth -2.1% on the first 3 frames on both seeds (seed-to-seed spread 0.3%), at no extra compute (the context
   pass computes those outputs anyway).
 
+## Task 5 evaluation memory (2026-12-31; never reached on Colab, which crashed at the first training batch)
+- Peak RSS rise (bench/vae_peak.py) of Task 5's VAE (channels 64-128-256-256, blocks 1-2-2-2) under no_grad +
+  bf16 autocast on CPU: encoder 113 MiB per 256 px frame (n = 8 and 16 agree), decoder 120 MiB per frame (n = 16).
+- train_worldgan.evaluate() encoded all held-out clips in one call: n_hold = min(eval_clips 256, 3072 // 12) =
+  256 clips x 12 frames = 3072 frames -> ~340 GiB; it decoded 256 frames per call (xp, xg) -> ~30 GiB, and 250
+  per call in the image-FID loop. The GPU's peak per frame may differ from this CPU measurement (another
+  allocator; autocast keeps the same ops in fp32 on both), but at this rate the 3072-frame call needs ~3.6x the
+  GPU's 95 GB. Fix: vae_chunk = 64 frames per call without gradients (~7 GiB at this rate).
+- Test: the smoke run with vae_chunk = 2 records every VAE call of the world-GAN stage; old code: 37 calls,
+  max 36 frames (fails); fixed code: passes.
+- Same place: the image-FID loop ran Inception on generated images inside autocast (bf16 on GPU) while the real
+  frames' features were computed in fp32. Now both fp32 (Tasks 1, 3, 4 already did this: ImageEvaluator calls
+  the feature function outside the sampler's autocast).
+
 ## Task 5 context bench, variable-context arm (bench/wm_t5ctx_bench.py --ctx_choices 1 2 3 4, 2026-12-31)
 - Each step draws c from {1,2,3,4} and rolls out 8 - c frames (always 7 frame-passes); context MSE on. Same
   data, model and steps as arms A/B (1500 steps, seeds 0/1). Without --ctx_choices the new code reproduces the

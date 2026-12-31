@@ -239,6 +239,14 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
    the first 3 frames, +2.7% over the generated video, +13.6% in the evaluation protocol), so it is not
    proposed. The critics still judge only outputs 3..6 (see the weak points in the review below).
 
+6. *The first periodic evaluation would have run out of memory too* (established by measurement; the Colab run
+   never got that far). It encoded its 256 held-out clips x 12 frames in one call, and the VAE's encoder and
+   decoder each peak at ~115 MiB per 256 px frame (measured on CPU, bf16, no gradients): at that rate ~340 GiB
+   for that call, 3.6x the GPU's memory, and ~30 GiB for its 256-frame decodes. Fixed: calls without gradients go in chunks of `vae_chunk = 64` frames (~7 GiB);
+   the smoke test checks every VAE call of the stage (it fails on the old code with a 36-frame call). Also fixed
+   there: the generated images' Inception features were computed under bf16 autocast while the real frames'
+   were fp32; both are fp32 now, as in the other tasks.
+
 **Not changed: the critics' R1/R2 schedules** (likely fine; no Task 5 run has trained yet). D_img decays gamma
 30 -> 3, the schedule on which Task 4's pixel critic stayed healthy; D_lat and D_T decay 1.0 -> 0.1, the schedule
 on which Task 3's latent critic stayed healthy. Task 3's divergence was its image critic, at gamma 0.2-0.4. No run
