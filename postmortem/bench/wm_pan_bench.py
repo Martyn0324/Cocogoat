@@ -147,6 +147,7 @@ def main():
     ap.add_argument("--eval_every", type=int, default=250)
     ap.add_argument("--threads", type=int, default=1)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--stop_after", type=int, default=-1, help="tests: exit after this step's evaluation (resume check)")
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
@@ -197,12 +198,27 @@ def main():
 
     best = {"val_t1": float("inf")}
     best_state = None
+    ck, start, resumed_at = out / "resume.pt", 0, -1
+    if ck.exists():  # resume after an interrupted run (worker restarts kill background jobs)
+        st = torch.load(ck, map_location="cpu", weights_only=False)
+        wm.load_state_dict(st["wm"])
+        opt.load_state_dict(st["opt"])
+        gen.set_state(st["gen"])
+        torch.set_rng_state(st["rng"])
+        best, best_state, rec, start = st["best"], st["best_state"], st["rec"], st["step"]
+        resumed_at = start
+        print(f"resumed at step {start} (its evaluation is in the log already)", flush=True)
     t0 = time.time()
-    for step in range(0, args.steps + 1):
-        if step % args.eval_every == 0 or step == args.steps:
+    for step in range(start, args.steps + 1):
+        if (step % args.eval_every == 0 or step == args.steps) and step != resumed_at:
             rec = evaluate(step)
             if rec["val_t1"] < best["val_t1"]:
                 best, best_state = rec, copy.deepcopy(wm.state_dict())
+            torch.save({"wm": wm.state_dict(), "opt": opt.state_dict(), "gen": gen.get_state(),
+                        "rng": torch.get_rng_state(), "best": best, "best_state": best_state, "rec": rec,
+                        "step": step}, ck)  # state before this step's update
+            if step == args.stop_after:
+                return
             a42 = rec.get("test_abs_t1_c42", float("nan"))
             print(f"step {step} {(time.time() - t0) / max(step, 1):.2f}s/step val {rec['val_t1']:.4f} (copy "
                   f"{rec['val_copy']:.4f}) test c42 win {rec['test_win_t1_c42']:.4f} abs {a42:.4f} (copy "

@@ -20,7 +20,7 @@ the CPU benches that produced the new measurements are in `bench/`.
 | Task | Colab result | Failure | Most likely root cause | Fix (status) | Expected with the fix |
 |---|---|---|---|---|---|
 | 1. GAN 64 px | Best FID 40.3 (50k) at 8.8k steps; final FID 169 | Within-class mode collapse after ~9k steps | Open: the critic's verdicts turned to noise (pair spread ~7 at zero gap) from ~8.5k steps; the precision and blind-spot mechanisms below are the candidates | fp32 critic head + level/spread logging (done); best checkpoint exported (done); see Task 1 | No collapse if the precision mechanism caused it; otherwise the new logs name the cause. The best checkpoint (FID ~40) is kept either way |
-| 2. VAE + world model | t+1 latent MSE 0.028-0.039, worse than copy-last-frame (0.020) | Predictions worse than not moving | Established: every evaluation prediction used an untrained temporal position. Also memorisation (19M params, 5,130 frames) | Window = trained positions only; validation-chosen checkpoint; dropout option (done, tested) | t+1 error without the position penalty (-7% on the proxy) and at the validation minimum (-9% vs the final model on the proxy); whether that beats copy on Shelter: strong-copy proxy running |
+| 2. VAE + world model | t+1 latent MSE 0.028-0.039, worse than copy-last-frame (0.020) | Predictions worse than not moving | Established: every evaluation prediction used an untrained temporal position. Also memorisation (19M params, 5,130 frames) | Window = trained positions only; validation-chosen checkpoint; dropout option (done, tested) | t+1 error without the position penalty (-3% to -7% on the proxy, least where the model memorises) and at the validation minimum (-9% vs the final model on the proxy); long rollouts gain from the window only once the model stops memorising; whether that beats copy on Shelter: strong-copy proxy running |
 | 2.1 Long-term memory | No measurable difference | Comparison had no confidence intervals | Same memorisation as Task 2 (rotary time positions, so not the position bug) | Paired bootstrap CIs; validation-chosen checkpoints (done) | A meaningful A/B once the base model beats copy |
 | 3. Latent GAN | FID 64.8 vs reals, 27.2 vs decoded reals; stalled from 11.8k steps | Image critic diverged; decoder floor high | Established: image critic diverged once its R1/R2 weight decayed (gamma 2 -> 0.2). Likely: the VAE decoder (rFID 33) caps FID vs reals | gamma held (done, 0d0b7af); longer VAE budget | Training keeps improving after 12k steps; FID vs decoded reals below 27; FID vs reals limited by the VAE until its decoder improves |
 | 4. 1024 px GAN | FID_1024 11.4 (base 11.06, still falling) | Base still improving at the end; SR only +0.7 dB over bicubic | Established: base stage budget-limited. The SR's small PSNR gain is by design (L1 + LPIPS loss): LPIPS 0.304 -> 0.168 | More base hours (user's budget); no change to the gamma schedules | Lower FID along the observed curve (11.15 -> 11.06 over the last hour: slow gains) |
@@ -97,8 +97,19 @@ shrunk by weight decay. The Colab run set max_frames = eval_context + 1 = 65 and
 so each t+1 prediction came from position 41 and the rest of the horizon from positions 42..64. Measured on the
 Moving MNIST proxy (same model code and training step; one trained model scored both ways on the same targets,
 bench/wm_posthoc.py): t+1 MSE after 42 frames 0.525 at absolute positions vs 0.490 with the attention window on
-the trained positions (+7.2%); 41-step rollouts 1.027 vs 0.963 (+6.7%). In absolute terms the penalty is 0.035,
-3.5% of the latent variance: larger than Shelter's entire copy error (2%). A second proxy where copying is a strong
+the trained positions (+7.2%). In absolute terms the penalty is 0.035, 3.5% of the latent variance: larger than
+Shelter's entire copy error (2%). It holds at every training-set size, smaller where the model memorises:
+
+| Proxy run | t+1 after 42 frames: absolute / window | 41-step rollout mean: absolute / window |
+|---|---|---|
+| P2048 (2048 sequences) | 0.525 / 0.490 (+7.2%) | 1.027 / 0.963 (the window is better) |
+| P256 | 0.571 / 0.537 (+6.2%) | 1.200 / 1.211 (absolute slightly better) |
+| P32 (memorises, like the Colab run) | 0.764 / 0.742 (+3.0%) | 1.248 / 1.331 (absolute better) |
+
+The long rollouts reverse for the memorising models (likely explanation: with absolute positions the model keeps
+all 42 real context frames in view for the whole rollout, while the 15-frame window soon holds only its own
+predictions, and a memorising model's predictions degrade fast). So the window fix is right for t+1, but for long
+rollouts it pays only once the model generalises; the memorisation fixes below come first. A second proxy where copying is a strong
 baseline, as on Shelter (slow sub-pixel camera pans over anime images; copy error 0.023), measures the penalty
 in that regime: running (`bench/wm_pan_bench.py`).
 
@@ -120,8 +131,8 @@ training error keeps falling. Held-out t+1 MSE after 15 frames (copy: 0.95-1.00 
 | P256 | 256 | 0.508 (2750) | 0.510 | 0.341 |
 | P32 | 32 | 0.663 (750) | 0.730 | 0.041 |
 | P32, dropout 0.1 | 32 | 0.652 (750) | 0.684 | 0.066 |
-| P32, smaller model (dim 96) | 32 | running | | |
-| P32, no x-flip | 32 | running | | |
+| P32, smaller model (dim 96) | 32 | not finished (stopped at step 500 of 3000 to free the CPU) | | |
+| P32, no x-flip | 32 | not finished (stopped at step 150 of 3000 to free the CPU) | | |
 
 Data is by far the strongest lever (P32 -> P256 -> P2048). At a fixed data size, choosing the checkpoint on held-out
 data recovers the early minimum (P32: 0.663 vs 0.730 final, -9%), and dropout 0.1 lowers both the minimum and the
@@ -233,6 +244,79 @@ an end-to-end smoke test (fake clips, 33 s on CPU).
 13.4 GB to 4.5 GB) with up to ~2.4x more steps per hour than without the cache and the latent bank (a FLOP count:
 the wall-clock gain on the GPU will be smaller wherever kernels are memory-bound). The VAE needs several times its
 1.5 h at 256 px; the seams fade with training (Task 3's VAE) or with the resize up-sampler if its A/B confirms it.
+
+## Task 5 review: bottlenecks, image quality and control
+
+Task 5 chains the earlier tasks. A VAE (Task 2's trainer) maps 256 px frames to 16x32x32 latents; a latent
+generator (Task 3) makes the first frame from noise and a CLIP embedding; the world model (Task 2) rolls the latent
+forward one frame at a time under the same embedding; three critics judge single latents, decoded 256 px frames and
+4-frame latent windows; the SR net (Task 4) maps 256 -> 1024 px. Everything is trained from scratch; CLIP is a
+frozen embedding only. Labels below: *measured* (a number from this container), *tested* (a unit test),
+*proposal* (not built or not measured).
+
+**Strengths.**
+- One latent space for all stages: each part can be trained, measured and replaced on its own (decoder floor,
+  first-frame quality and motion each have their own metric).
+- The world model starts as "copy the last frame" (zero-initialised residual head), the right prior at 15 fps.
+- Self-forcing rollouts: the critics judge frames made from the model's own predictions, which limits drift.
+- Text control without text-video pairs: CLIP image embeddings in training; at generation, text embeddings
+  moved into the image-embedding region (minus the mean text embedding, plus the mean image embedding).
+
+**Training cost, and where the bottleneck moved** (*measured* component FLOPs; per-step totals estimated with
+forward 1x, backward 2x, checkpoint recompute +1x; evidence.md). Per training clip and step: ~3,220 GFLOPs before,
+~1,840 with the KV-cached rollout, ~1,340 with the pre-encoded latents (both *tested* to give the same results). The
+rollout went from 63% of the step to 48%, and the encoder's 502 GFLOPs (27% after the cache) went to zero. What is
+left: rollout 48%, 256 px decodes 24%, critics 20%, first-frame generator 8%. The rollout's share is now mostly its
+own backward pass, which any trainer pays. Remaining levers, in order of size:
+1. *Proposal:* with the 9 GB the latent bank frees, try `grad_checkpoint = False` (saves the world-model and
+   decoder recompute: ~13% of the step) if the Colab GPU's memory allows; measure the peak memory first.
+2. *Proposal:* the real frame decoded for D_img each step (92 GFLOPs, 7%) is a fixed function of a stored
+   latent, so it could be decoded once to a uint8 memory map on disk (~27 GB with mirror images). Small gain.
+
+**Image quality: the cap is the VAE decoder.** Every generated frame is a decoded latent, so nothing downstream can
+look better than the VAE's reconstructions: rFID 51 at 256 px, blur, and seams at latent-cell rows. The VAE got
+7.5k steps (1.5 h); Task 3's needed 39.5k to lose its seams.
+1. Longer VAE budget (run plan step 3). Seams: `VAEConfig.up = "resize"` if its A/B confirms it (running).
+2. *Proposal:* train the VAE on 128 px random crops of the 256 px frames: 4x fewer FLOPs per image, so ~4x more
+   steps per hour (the encoder and decoder are convolutional; the attention at the lowest resolution would see
+   16x16 instead of 32x32 tokens, a mismatch to check). Needs a crop option in train_vae and a bench A/B at equal
+   compute.
+3. *Proposal:* train the SR on decoded frames (input: decode(encode(real 256 px frame)), target: the real
+   1024 px frame). In Task 5 the SR only ever sees decoder outputs, with the decoder's blur and seams; Task 4's
+   SR is trained on blurred, downsampled real frames instead. Training on the degradation the model will meet is
+   the idea of Real-ESRGAN (Wang et al., arXiv 2107.10833). It matches the open Task 4 question (patch FID 25.2
+   vs FID_1024 11.4).
+4. Flicker: decoder and SR run per frame. The final evaluation already compares the mean absolute frame
+   difference of generated and real clips (`video_mean_abs_frame_diff_*`); excess over real is flicker.
+
+**Big O** (N tokens per frame = 256, d = width, L = depth, W = window = 7, c context, k new frames, F = one
+frame-pass = O(L (N d^2 + N^2 d)); spatial attention is quadratic in N):
+
+| quantity | before | now / proposal |
+|---|---|---|
+| training rollout | (k c + k (k - 1) / 2) F = 22 F | (c + k - 1) F = 7 F (KV cache, done) |
+| real latents per step | 2 B T encoder passes | none (latent bank, done) |
+| frame bank memory | n x 3 x 256^2 bytes (13.4 GB) | n x 2 x 16 x 32^2 x 2 bytes (4.5 GB) |
+| video of T frames | O(T W F): the cache cannot slide with learned absolute positions | O(T F) with rotary time positions + a window (`rope_time`, an existing option; proposal: needs retraining) |
+| inference per 1024 px frame (measured: 460.7 GFLOPs) | SR 62%, world model 28%, decode 10% | SR's last x2 stage is 54% of the SR; a 1x1 instead of 3x3 conv before its pixel shuffle would cut 24% of the SR (proposal: needs a quality check on sr_bench) |
+
+Inference is milliseconds per frame on a modern GPU, so generation is practical; the training budget is what limits
+quality.
+
+**Control over the output** (all *proposals*). Today one CLIP embedding per video fixes content, style and the
+motion's conditioning together: expression, colours, strokes and background cannot be set separately.
+1. Attribute directions in CLIP space, at no training cost: c' = normalise(c + a (CLIP("smiling face") -
+   CLIP("face"))). It works to the extent that the generator responds smoothly to c, which can be measured
+   (CLIP similarity of the output to the attribute text, as a function of a).
+2. Conditions computed from the frames themselves, so no labels are needed: a colour palette (k-means colours) for
+   colours, an edge map (Canny) for strokes and layout, the global motion between frames (phase correlation) for
+   camera motion in the world model. Each becomes an extra conditioning input and needs retraining; each has a
+   direct metric (palette distance, edge F1, motion error).
+3. Style apart from content: condition on a second embedding taken from another frame of the same clip (same
+   style and lighting, different pose); at generation it can come from a reference image. To be confirmed on a
+   bench before relying on it.
+4. For anime data specifically: flat colours and clean line art make decoder blur and seams more visible than on
+   natural video, so the decoder items above matter more there.
 
 ## Cross-cutting fixes
 

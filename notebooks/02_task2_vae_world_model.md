@@ -75,3 +75,12 @@ Rollouts degrade suddenly once they go much past the training clip length of 16 
 - MSE, which averages the possible futures into blur.
 
 Remedies to try: a rollout curriculum, relative time embeddings, a stochastic or adversarial predictor (Task 5 uses one), and the long-term memory.
+
+## After the post-mortem (December 2026)
+
+The world model never beat copy-last-frame on Shelter: every evaluation prediction came from a temporal position
+that training never supervised, and the model memorised its 5,130 training frames. Both are fixed (the model only
+sees trained positions; the checkpoint is chosen on a validation block cut from the end of the training frames).
+To rerun: in Drive, rename `runs/task2/shelter/wm` (e.g. to `wm_run1`), keep the VAE, set `WM_OVERRIDE` in the
+settings cell (dropout 0.1 is the default suggestion) and run cell 7. Results: `wm/report_best_val.md`. Details:
+`postmortem/postmortem.md`, Task 2.

@@ -43,3 +43,10 @@ FID, KID, precision and recall of `Dec(G(z))` are measured against:
 - the real images, which is comparable with Task 1;
 - the decoded reals;
 - the VAE's own rFID, the floor that any latent model inherits.
+
+## After the post-mortem (December 2026)
+
+The image critic diverged once its R1/R2 weight decayed (gamma 2 -> 0.2), and training stalled from 11.8k steps:
+gamma_img = 2.0 and gamma_lat = 1.0 are now held constant (the default). The VAE decoder caps FID against real
+images, so retrain in a new `RUN_DIR` with the longest VAE budget you can afford, keeping the VAE's adversarial
+weight at 0.1 (`postmortem/postmortem.md`, Task 3).

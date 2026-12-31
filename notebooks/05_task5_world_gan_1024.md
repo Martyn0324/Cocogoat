@@ -33,7 +33,7 @@ flowchart TB
     DT["D_T temporal: window z(t-3..t) + z(t+1)<br/>real continuation vs predicted"]
   end
   CTX["4 real context frames"] --> RO["self-forcing rollout, 4 steps"] --> DT & DL
-  RO --> MSE["MSE anchor to true future<br/>weight 1.0 to 0.05 (critics take over)"]
+  RO --> MSE["MSE anchor to true future<br/>and to the next real frame inside the context<br/>weight 1.0 to 0.05 (critics take over)"]
   OT["OT penalty on G_img"] --> GSUM
   DL & DI & DT & MSE --> GSUM["G_img + G_wm update, EMA"]
 ```
@@ -45,3 +45,13 @@ Image batches and clip batches are mixed in one run, so the same generator serve
 - Image mode: FID, KID, precision and recall at 1024 px, plus CLIP score.
 - Video mode: per-horizon PSNR, SSIM and LPIPS against held-out clips, with the copy-last-frame baseline.
 - mp4 and GIF videos.
+
+## After the post-mortem (December 2026)
+
+The world-GAN stage ran out of GPU memory at the first batch (3.1 GB of saved activations per clip). It now
+recomputes world-model and decoder activations in the backward pass (0.51 GB per clip), rolls out with a
+key/value cache, and encodes the training frames once instead of every step (`precompute_latents`): about 2.4x
+fewer FLOPs per step, and 4.5 GB of latents on the GPU instead of 13.4 GB of frames. The world model's first
+predictions in a generated video are now trained too (`wm_mse_ctx` in the logs). Give the VAE stage a much longer
+budget than 1.5 h: it reached 7.5k steps, and its blur and seams cap the quality of every frame. Details:
+`postmortem/postmortem.md`, Task 5 and the Task 5 review.

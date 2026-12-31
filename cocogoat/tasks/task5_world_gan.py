@@ -314,7 +314,7 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
         if cfg.precompute_latents:
             # The VAE is frozen and encode() returns posterior means, so each training latent can be computed once
             # (and once for its mirror image, the x-flip). This takes the encoder out of the training step (2 x B x
-            # T frames per step: ~30% of its FLOPs once the rollout is KV-cached) and keeps latents on the device
+            # T frames per step: ~27% of its FLOPs once the rollout is KV-cached) and keeps latents on the device
             # instead of uint8 frames (950 x 72 frames at 256 px: 13.4 GB of frames, 4.5 GB of fp16 latents).
             t0 = time.time()
             with autocast(device, cfg.amp):

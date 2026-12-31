@@ -47,3 +47,10 @@ flowchart TB
 ## Results so far
 
 The first full run took 3.5 h and 30k steps, reaching **FID 111.2**. The samples are recognisable, with some tendency towards collapse. About 50% of the images show two of the nine characters. Details are in `runs/task1/report.md` on Drive.
+
+## After the post-mortem (December 2026)
+
+A later run reached FID 40.3 (50k) at 8.8k steps, then collapsed within each class (final FID 169). The critic head
+now runs in fp32 under bf16 autocast, and the run logs the critic's logit level and pair spread (`logit_mean`,
+`pair_std`). Rerun with the same settings; if it collapses again, those two curves tell the candidate causes apart
+(`postmortem/postmortem.md`, Task 1).

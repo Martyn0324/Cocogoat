@@ -29,6 +29,11 @@ model, latent GAN, projected critic, SR), `cocogoat/train` (adversarial trainer,
 `cocogoat/tasks` (one entry point per task), `tests/` (CPU unit tests: `python -m pytest tests`). The design
 document is `docs/superpowers/specs/2026-11-05-cocogoat-revival-design.md`.
 
+**Post-mortem (December 2026):** `postmortem/postmortem.md` gives, for each task, the Colab result, the most likely
+root cause of each failure, the fix (most are in the code, with unit tests) and the expected result, plus the order
+in which to rerun the notebooks. The CPU benches behind it are in `postmortem/bench/`; raw numbers in
+`postmortem/evidence.md`.
+
 Results are added below as runs finish.
 
 ---

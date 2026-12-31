@@ -43,3 +43,9 @@ flowchart TB
 - Precision and recall.
 - CLIP score for text prompts, using CLIP B/32 (a different model from the conditioning one).
 - Prompt grids and full-resolution PNGs.
+
+## After the post-mortem (December 2026)
+
+The base stage was still improving when its budget ended (FID 11.15 -> 11.06 over the last hour), so more base
+hours is the one change recommended. The SR's small PSNR gain over bicubic is expected from its L1 + LPIPS loss
+(LPIPS 0.304 -> 0.168). Details: `postmortem/postmortem.md`, Task 4.
