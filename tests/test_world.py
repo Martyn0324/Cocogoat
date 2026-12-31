@@ -398,6 +398,38 @@ def test_video_banks_hold_out_a_validation_block():
     assert val0 is None and len(train0) == 90
 
 
+def test_step_profiler_writes_one_table_per_phase_and_counts_the_steps_it_profiled(tmp_path):
+    from cocogoat.tasks.common import StepProfiler
+
+    x = torch.randn(64, 64)
+    prof = StepProfiler(tmp_path, steps=2, device=torch.device("cpu"), skip=1)
+    for phase, n in (("critic_off", 5), ("critic_on", 2)):  # the second phase ends after 1 profiled step
+        for _ in range(n):
+            prof.step(phase)
+            x = torch.tanh(x @ x)
+    prof.close()
+    off = (tmp_path / "profile_critic_off.txt").read_text()
+    on = (tmp_path / "profile_critic_on.txt").read_text()
+    assert off.startswith("2 steps of phase 'critic_off' after 1 warm-up steps")
+    assert on.startswith("1 step of phase 'critic_on' after 1 warm-up steps")
+    assert "aten::mm" in off and "aten::tanh" in on
+    StepProfiler(tmp_path / "off", steps=0, device=torch.device("cpu")).step("critic_on")
+    assert not (tmp_path / "off").exists()  # steps = 0: no profiling, no files
+
+
+def test_vae_stage_writes_a_profile_when_asked(tmp_path):
+    import cocogoat.tasks.task2_world as t2
+
+    cfg = t2.smoke_config(t2.Task2Config())
+    cfg.run_root, cfg.dataset, cfg.device, cfg.stage = str(tmp_path), "mmnist", "cpu", "vae"
+    cfg.max_steps, cfg.vae_profile_steps = 10, 2  # smoke: the critic is on from the start; 8 warm-up steps
+    t2.run(cfg)
+    (table,) = tmp_path.rglob("profile_critic_on.txt")
+    text = table.read_text()
+    assert text.startswith("2 steps of phase 'critic_on'") and "aten::" in text
+    assert not list(tmp_path.rglob("profile_critic_off.txt"))
+
+
 def test_best_world_model_is_chosen_on_validation_clips_not_test_clips(tmp_path, monkeypatch):
     """wm_best.pt must follow the validation score; the test clips only report."""
     import json

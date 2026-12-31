@@ -47,6 +47,7 @@ from cocogoat.tasks.common import (
     fresh_smoke_run,
     LOCAL_CACHE,
     USER_DATA,
+    StepProfiler,
     apply_overrides,
     make_feature_fn,
     parse_override,
@@ -109,6 +110,8 @@ class Task2Config:
     # the latent statistics still use whole frames. Set it before the stage starts (the critic's shape depends on
     # it). A multiple of twice the VAE's downsampling factor (the EQ term halves the latent).
     vae_crop: int = 0
+    vae_profile_steps: int = 0              # > 0: profile that many steps without and with the critic
+                                            # (profile_critic_off/on.txt in the VAE folder; Task 5 review)
     vae_D: DiscriminatorConfig = field(default_factory=lambda: DiscriminatorConfig(
         channels={64: 64, 32: 128, 16: 256, 8: 256, 4: 256}, blocks=1, attn_res=(8,)))
     # world model
@@ -314,11 +317,13 @@ def train_vae(cfg: Task2Config, train: ClipBank, test: ClipBank, device: torch.d
                       col_labels=["real", "VAE recon"] * 4, legend=[("held-out frames: real | reconstruction", (255, 255, 255))])
 
         t_log = time.time()
+        profiler = StepProfiler(rd.path, cfg.vae_profile_steps, device)
         clock.start()
         while True:
             progress = clock.now() / budget
             if (cfg.max_steps and step >= cfg.max_steps) or (not cfg.max_steps and progress >= 1):
                 break
+            profiler.step("critic_on" if progress >= cfg.adv_start else "critic_off")
             lr = cosine_interp(*cfg.vae_lr, progress)
             set_optimizer_hparams(opt, lr=lr)
             set_optimizer_hparams(opt_D, lr=lr)
@@ -375,6 +380,7 @@ def train_vae(cfg: Task2Config, train: ClipBank, test: ClipBank, device: torch.d
                 clock.pause()
                 checkpoint()
                 clock.start()
+        profiler.close()
         clock.pause()
         checkpoint()
         vae.eval()

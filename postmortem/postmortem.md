@@ -434,7 +434,11 @@ look better than the VAE's reconstructions: rFID 51 at 256 px, blur, and seams a
    - Still unexplained: time +44% against FLOPs +22%. So the critic parts run below the rest of the step's
      efficiency (~23 TFLOP/s of matmul/conv work before the critic, ~19 after). Candidates, not checked: the
      double-backward-safe attention in the critic (no fused kernel), DiffAugment's memory-bound ops, the R1/R2
-     pass. A `torch.profiler` trace of a few steps on Colab would tell.
+     pass.
+   - To find out (*added*, tested): with `{"vae_stage": {"vae_profile_steps": 20}}` in Task 5's `OVERRIDE`,
+     `train_vae` profiles 20 steps before the critic starts and 20 after it. It writes `profile_critic_off.txt`
+     and `profile_critic_on.txt` (ops sorted by GPU time, with ms per step) in the VAE folder. Task 3 takes the
+     same through `--override` on the command line. Comparing the two tables shows which ops take the extra time.
 3. Train the SR on decoded frames: input decode(encode(real 256 px frame)), target the real 1024 px frame. In
    Task 5 the SR only ever sees decoder outputs, which carry the decoder's own errors (lost fine texture, seams on
    its 8 px latent cells). Its SR is trained on degrade() of real frames instead: a mild blur (sigma <= 1.2 px at

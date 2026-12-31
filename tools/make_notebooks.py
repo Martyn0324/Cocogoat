@@ -306,6 +306,8 @@ RUN_DIR = '/content/drive/MyDrive/Cocogoat/runs/task5_v2'
 # VIDEO_FRAMES in the final videos.
 EVAL_HORIZON, VIDEO_FRAMES = 8, 24
 # Config overrides as JSON ('{}' = defaults), e.g. '{"sr_mapped_prob": 0.5}' (see cell 8).
+# '{"vae_stage": {"vae_profile_steps": 20}}' also writes profile_critic_off.txt and profile_critic_on.txt (GPU time
+# per op over 20 steps each) in the VAE folder: they would show why the VAE's steps with the critic are slow.
 OVERRIDE = '{}'""",
             """# 6) Data, VAE, world-GAN, SR, evaluation + videos (resumes automatically after a disconnect)
 !python -m cocogoat.tasks.task5_world_gan --max_clips {MAX_CLIPS} --vae_hours {VAE_HOURS} --gan_hours {GAN_HOURS} --sr_hours {SR_HOURS} --run_dir {RUN_DIR} --eval_horizon {EVAL_HORIZON} --video_frames {VIDEO_FRAMES} --override '{OVERRIDE}'""",

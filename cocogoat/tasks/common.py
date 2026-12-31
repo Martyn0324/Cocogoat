@@ -78,6 +78,59 @@ def make_feature_fn(kind: str, device: torch.device) -> Callable[[torch.Tensor],
     raise ValueError(kind)
 
 
+class StepProfiler:
+    """Profiles a few training steps of each phase with torch.profiler, for finding slow ops on the real GPU.
+
+    Call step(phase) at the start of every training step and close() after the loop. The first `steps` steps of
+    each phase after `skip` warm-up steps (e.g. "critic_off", "critic_on") are profiled; the table of their ops,
+    sorted by self device time on CUDA (self CPU time otherwise), goes to profile_<phase>.txt in `out_dir`.
+    steps = 0 turns it off. It times the steps it profiles (profiling adds some overhead to those steps).
+    The default skip of 8 steps covers two cycles of a critic's R1/R2 pass (every 4 steps), so cuDNN's autotuning
+    of new shapes happens before the profiled steps."""
+
+    def __init__(self, out_dir: Path, steps: int, device: torch.device, skip: int = 8, rows: int = 40):
+        self.out_dir, self.steps, self.device, self.skip, self.rows = Path(out_dir), steps, device, skip, rows
+        self.seen: dict[str, int] = {}
+        self.prof, self.phase, self.t0 = None, None, 0.0
+
+    def step(self, phase: str) -> None:
+        if not self.steps:
+            return
+        if self.prof is not None and phase != self.phase:
+            self.close()
+        n = self.seen.get(phase, 0)  # steps of this phase already run
+        if self.prof is not None and n == self.skip + self.steps:
+            self.close()
+        self.seen[phase] = n + 1
+        if n == self.skip and self.prof is None:
+            from torch.profiler import ProfilerActivity, profile
+
+            acts = [ProfilerActivity.CPU] + ([ProfilerActivity.CUDA] if self.device.type == "cuda" else [])
+            self._sync()
+            self.prof, self.phase, self.t0 = profile(activities=acts), phase, time.time()
+            self.prof.start()
+
+    def close(self) -> None:
+        """Stop the open window, if any, and write its table (after the last profiled step has run)."""
+        if self.prof is None:
+            return
+        self._sync()
+        done = max(1, self.seen[self.phase] - self.skip)  # profiled steps: a phase can end before `steps`
+        ms = (time.time() - self.t0) / done * 1000
+        self.prof.stop()
+        key = "self_device_time_total" if self.device.type == "cuda" else "self_cpu_time_total"
+        table = self.prof.key_averages().table(sort_by=key, row_limit=self.rows)
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        (self.out_dir / f"profile_{self.phase}.txt").write_text(
+            f"{done} step{'s' * (done != 1)} of phase '{self.phase}' after {self.skip} warm-up steps: {ms:.1f} ms per step "
+            f"(profiled), sorted by {key}\n\n{table}\n")
+        self.prof = None
+
+    def _sync(self) -> None:
+        if self.device.type == "cuda":
+            torch.cuda.synchronize()
+
+
 def eval_judge(name: str, smoke: bool, device: torch.device):
     """The evaluation CLIP (the "judge", a different model from the conditioning one) and an image-feature
     function for Frechet distances in its embedding space (L2-normalised embeddings).
