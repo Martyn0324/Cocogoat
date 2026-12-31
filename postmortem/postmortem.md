@@ -444,10 +444,10 @@ look better than the VAE's reconstructions: rFID 51 at 256 px, blur, and seams a
    no seams, and sharper at equal steps and at equal compute; Task 5 root cause 4).
 2. Train the VAE on 128 px random crops of the 256 px frames: ~4x cheaper steps, so ~4x more steps per hour.
    *Measured* (`bench/vae_cost.py`, per 256 px image and step, critic on, with the adaptive-weight fix below):
-   425 GFLOPs, of which the VAE's own forward and backward is 55%, LPIPS-VGG 28%, the EQ term 8% and the critic
-   9%; on CPU the VAE takes 67% of the
-   time (its depthwise convolutions and norms do little arithmetic per byte). Every part scales with the pixel
-   count. (A first version said 895 GFLOPs and 71%: torch's FLOP formula for convolution backward leaves out
+   425 GFLOPs with the old sub-pixel decoder, of which the VAE's own forward and backward is 55%, LPIPS-VGG 28%,
+   the EQ term 8% and the critic 9%; on CPU the VAE takes 67% of the time (its depthwise convolutions and norms
+   do little arithmetic per byte). With the resize decoder (item 1): 497 GFLOPs, the VAE 60%. Every part scales
+   with the pixel count. (A first version said 895 GFLOPs and 71%: torch's FLOP formula for convolution backward leaves out
    `groups`, so it counted each depthwise weight gradient C times over; the bench now counts it correctly.) The encoder and decoder are ConvNeXt blocks with
    per-pixel LayerNorm, so nothing but the one attention block at the lowest resolution depends on the image
    size (it would see 16x16 instead of 32x32 tokens: the mismatch to check). *Built and tested*:
