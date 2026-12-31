@@ -368,7 +368,7 @@ unconditional and class losses, L_uc + lambda L_c; class input of G scaled by la
 Neither arm collapsed within classes (div > 1 throughout). Ported to Task 1 as `cond_transition`; compiled
 generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class scale with one compiled frame.
 
-## VAE crop training at equal compute (bench/vae_bench.py --crop 32; 2026-12-31, interim)
+## VAE crop training at equal compute (bench/vae_bench.py --crop 32; 2026-12-31)
 - t3/V_crop32: V0's args.json except `crop=32` and `steps=12000` (4x the steps, so the schedules match by fraction:
   lr cosine, KL warm-up 15%, critic from 35%); evaluation on whole 64 px test images, as for V0. Same seed, one run.
 - Compute (FLOPs per image and step, vae_cost.py's counter; script `flops/bench_step_flops.py`, scratchpad): V0
@@ -388,6 +388,7 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
 | V_crop32 (5000) | 14.0k | 26.00 | 0.053 | 43.1 |
 | V_crop32 (6000) | 17.8k | 26.75 | 0.041 | 26.1 |
 | V_crop32 (7000) | 21.7k | 27.50 | 0.035 | 20.4 |
+| V_crop32 (8000) | 25.5k | 27.90 | 0.031 | 15.4 |
 
 - At equal compute and schedule fraction (crop 4000 vs V0 1000): +4.6 dB, LPIPS 0.072 vs 0.187, FD 92 vs 463. Crop
   step 4000 also beats V0 at step 2000 (2.2x its compute) and V_resize at step 2000 (23.04 dB, 0.104, FD 133.9).
@@ -395,8 +396,9 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   so the gain is the optimiser steps: 4x as many per FLOP.
 - FD below the floor is not an error: the floor compares two disjoint real sets; FD here compares each test image's
   reconstruction with the test images themselves.
-- Seams at step 4000 (sub-pixel decoder, as V0): cell 4 seam_v/h 1.070/1.075, cell 2 0.996/1.063 (real
-  1.001/0.998); V0 at 2000: 1.141/1.308. Milder, still above 1.
+- Seams (sub-pixel decoder, as V0), cell 4 seam_v/h: 1.070/1.075 at step 4000, 1.008/1.042 at 8000; cell 2
+  0.996/1.063, then 0.998/1.020 (real: 1.001/0.998 and 1.003/1.004). V0 at 2000: 1.141/1.308. With more steps the
+  sub-pixel decoder's seams fade, as Task 3's did by 39.5k steps; the resize decoder has none from the start.
 - Critic phase (from step 4200): crop step 5000 (0.61x the compute of V0's step 2000) gives 26.00 dB, LPIPS
   0.053, FD 43.1 against V0's 22.03, 0.126, 209: the lead holds with the critic on. Decision:
   Task 5's VAE trains on 128 px crops (`_vae_stage().vae_crop = 128`). At crop step 7000 (0.94x the compute of

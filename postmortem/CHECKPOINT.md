@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~14:20 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~14:25 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -82,8 +82,8 @@ report, notebook 01 comment and write-up name the override for a collapse rerun.
 6630188 Task 5 VAE trains on 128 px crops (`_vae_stage().vae_crop = 128`; smoke run
 32 of 64 px; e2e test records every VAE batch's crop; mutation caught); report (results row 5, run plan step 3,
 root cause 3, expected result, "Image quality" item 2, Task 3 lever (e)), evidence, notebook 05 + write-up.
-Suite: 84 passed. 13a019a archiving test covers crop changes (85 tests). NEXT COMMIT (this checkpoint's):
-crop 6000/7000 in evidence + report; gamma A/B result (evidence, report); L_lat watcher noted.
+Suite: 84 passed. 13a019a archiving test covers crop changes (85 tests). d2a97b8 gamma A/B result + crop
+6000/7000; c6fcf74 run plan overrides; 7d83bec Task 3 write-up. NEXT COMMIT (this checkpoint's): crop 8000.
 Full suite after 2e1bc7f: 74 passed (203 s, OMP_NUM_THREADS=1); after 9357f6c: 79 passed. Run tests with
 OMP_NUM_THREADS=1 while benches run: with default threads one smoke test took 155 s instead of 12 s.
 
@@ -117,7 +117,8 @@ running in the priority order of $S/cpu_prio.txt; one-off python processes take 
   V0 step 1000 (0.98x), crop step 7000 = V0 step 2000 (0.94x). INTERIM: crop 4000 = 25.01 dB / LPIPS 0.072 /
   FD 92 vs V0 1000 = 20.43 / 0.187 / 463. Step 5000 (critic on, 0.61x V0-2000's compute): 26.00 / 0.053 / 43
   vs V0 2000 22.03 / 0.126 / 209 -> DECIDED: Task 5 trains its VAE on 128 px crops (this commit). Add crop 7000
-  and 8000 to evidence.md when they land (the watcher stops the run at 8000).
+  and 8000 to evidence.md when they land (the watcher stops the run at 8000). DONE: 8000 = 27.90 / 0.031 / 15.4,
+  seams c4 1.008/1.042 (fading); stopped 14:21. L_lat started 14:21 (pid 4964).
 Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 1000, t5ctx (4 runs).
 
 - t3/V8_sub and t3/V8_res (vae_bench, f8 = Task 3's latent shape 8x8x16: --channels 32,64,128,128 --blocks
