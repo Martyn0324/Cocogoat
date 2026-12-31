@@ -27,9 +27,9 @@ The raw numbers behind it are in `evidence.md`, and the CPU benches that produce
 | 1. GAN 64 px | Best FID 40.3 (50k) at 8.8k steps; final FID 169 | Within-class mode collapse after ~9k steps | Open: the critic's verdicts turned to noise (pair spread ~7 at zero gap) from ~8.5k steps; the precision and blind-spot mechanisms below are the candidates | fp32 critic head + level/spread logging (done); best checkpoint exported (done); transitional conditioning ported, on in the notebook (done); same-class minibatch-std groups as an option, off (done); see Task 1 | No collapse if precision or conditioning caused it; otherwise the blind spot remains. The best checkpoint (FID ~40) is kept either way |
 | 2. VAE + world model | t+1 latent MSE 0.028-0.039, worse than copy-last-frame (0.020) | Predictions worse than not moving | Established: every evaluation prediction used an untrained temporal position. Also memorisation (19M params, 5,130 frames) | Window = trained positions only; validation-chosen checkpoint; dropout option (done, tested) | t+1 error without the position penalty (-3% to -7% on the proxy, least where the model memorises) and at the validation minimum (-9% vs the final model on the proxy); long rollouts gain from the window only once the model stops memorising. In a Shelter-like proxy (copy is strong, no memorisation) the same trained model beats copy by 32% at t+1 with the window and loses to it at the Colab positions |
 | 2.1 Long-term memory | No measurable difference | Comparison had no confidence intervals | Same memorisation as Task 2 (rotary time positions, so not the position bug) | Paired bootstrap CIs; validation-chosen checkpoints (done) | A meaningful A/B once the base model beats copy |
-| 3. Latent GAN | FID 64.8 vs reals, 27.2 vs decoded reals; stalled from 11.8k steps | Image critic diverged; decoder floor high | Established: image critic diverged once its R1/R2 weight decayed (gamma 2 -> 0.2). Likely: the VAE decoder (rFID 33) caps FID vs reals | gamma held (done, 0d0b7af); longer VAE budget; resize decoder in the VAE (done, tested); best checkpoint exported (done, tested) | Training keeps improving after 12k steps; FID vs decoded reals below 27; FID vs reals limited by the VAE until its decoder improves |
+| 3. Latent GAN | FID 64.8 vs reals, 27.2 vs decoded reals; stalled from 11.8k steps | Image critic diverged; decoder floor high | Established: image critic diverged once its R1/R2 weight decayed (gamma 2 -> 0.2). Likely: the VAE decoder (rFID 33) caps FID vs reals | gamma held (done, 0d0b7af; on a latent-GAN bench the decayed schedule stalled at the same point and ended 6% behind); longer VAE budget; resize decoder in the VAE (done, tested); best checkpoint exported (done, tested) | Training keeps improving after 12k steps; FID vs decoded reals below 27; FID vs reals limited by the VAE until its decoder improves |
 | 4. 1024 px GAN | FID_1024 11.4 (base 11.06, still falling) | Base still improving at the end; SR only +0.7 dB over bicubic | Established: base stage budget-limited. The SR's small PSNR gain is by design (L1 + LPIPS loss): LPIPS 0.304 -> 0.168 | More base hours (user's budget); no change to the gamma schedules. A Frechet distance in CLIP space as a check on Inception FID, which can fall without better faces (done, tested) | Lower FID along the observed curve (11.15 -> 11.06 over the last hour: slow gains); if the gain is real, `fd_clip_1024` falls too |
-| 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32). Also: the first frames of generated videos came from outputs training never reached | Gradient checkpointing (done, tested): 0.43 GB per clip with the KV cache; window fix (done); context loss (done, tested); KV-cached rollout + pre-encoded latents: ~2.4x fewer FLOPs per step, 9 GB less GPU memory (done, tested); resize decoder in the VAE (done, tested); VAE trained on 128 px crops (done, tested) | Trains at batch 32 (~14 GB of activations), up to ~2.4x more steps per hour. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling); crops give it ~3.5x more steps per FLOP (bench, at equal or less compute: +4 to +5 dB, LPIPS and FD a fraction of whole-frame training's); the resize decoder removes the row seams (1.34 on Colab; none on the bench) |
+| 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32). Also: the first frames of generated videos came from outputs training never reached | Gradient checkpointing (done, tested): 0.43 GB per clip with the KV cache; window fix (done); context loss (done, tested); KV-cached rollout + pre-encoded latents: ~2.4x fewer FLOPs per step, 9 GB less GPU memory (done, tested); resize decoder in the VAE (done, tested); VAE trained on 128 px crops (done, tested) | Trains at batch 32 (~14 GB of activations), up to ~2.4x more steps per hour. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling); crops give it ~3.5x more steps per FLOP (bench, at equal compute: +4.6 to +5.5 dB, LPIPS 0.28-0.39x, FD 0.1-0.2x of whole-image training's); the resize decoder removes the row seams (1.34 on Colab; none on the bench) |
 
 ## Colab run plan (in this order; the budgets are yours)
 
@@ -242,8 +242,12 @@ noise only: one training run per arm).
 1. *Image critic divergence* (established): the stress test on the 32 px bench reproduces its signature only
    with a low R1/R2 weight (gamma 0.2 doubles the pair spread, grows the features and the logit level, and
    doubles the overfitting gap); high augmentation alone does none of this. Fixed: gamma held at 2.0 (image) and
-   1.0 (latent) (0d0b7af). A 64 px latent-GAN bench (`bench/lgan_bench.py`, on the bench's f4 VAE) compares the
-   decayed and held schedules from the same start: running.
+   1.0 (latent) (0d0b7af). *Confirmed on a 64 px latent-GAN bench* (`bench/lgan_bench.py`: Task 3's two
+   critics on the bench's f4 VAE, 4000 steps, same start, one seed; evidence.md). The decayed schedule was
+   2-5% ahead until 75% of its schedule, then stalled there (FD vs decoded reals 1007 -> 1010 over steps
+   3000-3500) while the held one kept improving, and it ended 6% behind (921 vs 863). Colab's run made no gain
+   after 74% of its schedule. On the bench, the decayed image critic's gap, loss sum and pair spread rose from
+   step 1500 on and the held one's fell: the early course of Colab's image critic, before it blew up.
 2. *The decoder floor* (likely): the best FID vs reals was 63.8 while the decoder alone scores rFID 33.3, so the
    VAE accounts for a large share of the gap. Levers, in order of evidence: (a) a longer VAE budget (its training
    LPIPS was still falling with the learning rate at its floor); (b) a wider decoder with the same latent space
@@ -404,9 +408,12 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
 
 **Not changed: the critics' R1/R2 schedules** (likely fine; no Task 5 run has trained yet). D_img decays gamma
 30 -> 3, the schedule on which Task 4's pixel critic stayed healthy; D_lat and D_T decay 1.0 -> 0.1, the schedule
-on which Task 3's latent critic stayed healthy. Task 3's divergence was its image critic, at gamma 0.2-0.4. No run
-has tested a temporal critic (D_T, 4-frame windows) on this schedule: in `worldgan/metrics.jsonl`, a rising
-`T/d_loss` and `T/pair_std` with `T/gap` near zero is the signature to watch (as in Tasks 1 and 3).
+on which Task 3's latent critic stayed healthy. Task 3's divergence was its image critic, at gamma 0.2-0.4. On the
+latent-GAN bench, decaying both critics' weights 10x stalled training (Task 3 root cause 1). A third arm decays
+only the latent critic's weight, Task 5's D_lat and D_T schedule, to say whether that part contributes:
+running. No run has tested a temporal critic (D_T, 4-frame windows) on this schedule: in
+`worldgan/metrics.jsonl`, a rising `T/d_loss` and `T/pair_std` with `T/gap` near zero is the signature to watch
+(as in Tasks 1 and 3).
 
 **Efficiency** (same results, tested): the training rollout uses a key/value cache (7 frame-passes instead of
 22), and the training frames are encoded once, with their mirror images, instead of twice per step
@@ -489,8 +496,8 @@ look better than the VAE's reconstructions: rFID 51 at 256 px, blur, and seams a
    size; evaluation, samples and latent statistics use whole frames.
    *Bench* (64 px VAE, 32 px crops with 4x the steps so the schedules match by fraction, against V0; FLOPs
    counted per part; evidence.md): at equal compute (crop step 4000 vs V0 step 1000, both before the critic
-   starts) 25.01 dB vs 20.43, LPIPS 0.072 vs 0.187, FD 92 vs 463. With the critic on, crop step 5000 (0.61x the
-   compute of V0's step 2000) gives 26.00 dB, LPIPS 0.053, FD 43 against V0's 22.03, 0.126 and 209. The arms are
+   starts) 25.01 dB vs 20.43, LPIPS 0.072 vs 0.187, FD 92 vs 463. With the critic on, crop step 7000 (0.94x the
+   compute of V0's step 2000) gives 27.50 dB, LPIPS 0.035, FD 20 against V0's 22.03, 0.126 and 209. The arms are
    close at equal step counts, so the gain is the optimiser steps. One seed. The bench's 16x16 latent becomes
    8x8 on crops, the same halving as Task 5's 32x32 to 16x16. On the GPU the speed-up can be smaller than the
    FLOP ratio, because small images use it less efficiently (not measured).

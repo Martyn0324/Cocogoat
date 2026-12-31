@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~12:00 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~14:20 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -79,10 +79,11 @@ off: Task1Config.mbstd_same_class -> GPUImageBank.sample(tile_classes=D.mbstd_gr
 test_image_bank_can_tile_class_lists..., e2e test_task1_smoke_run_with_its_opt_in_options...; 5 mutations caught);
 report, notebook 01 comment and write-up name the override for a collapse rerun. Suite: 84 passed.
 65e7153 interim crop evidence; c412ee0 bench/task3_cost.py (Task 3 step: image critic 52%, decoder 23%).
-NEXT COMMIT (this checkpoint's): Task 5 VAE trains on 128 px crops (`_vae_stage().vae_crop = 128`; smoke run
+6630188 Task 5 VAE trains on 128 px crops (`_vae_stage().vae_crop = 128`; smoke run
 32 of 64 px; e2e test records every VAE batch's crop; mutation caught); report (results row 5, run plan step 3,
 root cause 3, expected result, "Image quality" item 2, Task 3 lever (e)), evidence, notebook 05 + write-up.
-Suite: 84 passed. Still to add: crop step 7000 (0.94x V0-2000 compute) to evidence.md.
+Suite: 84 passed. 13a019a archiving test covers crop changes (85 tests). NEXT COMMIT (this checkpoint's):
+crop 6000/7000 in evidence + report; gamma A/B result (evidence, report); L_lat watcher noted.
 Full suite after 2e1bc7f: 74 passed (203 s, OMP_NUM_THREADS=1); after 9357f6c: 79 passed. Run tests with
 OMP_NUM_THREADS=1 while benches run: with default threads one smoke test took 155 s instead of 12 s.
 
@@ -92,7 +93,15 @@ After a worker restart (all background jobs die), run `cd $S && setsid nohup ./r
 ($S/vres_watch.sh, $S/t1_chain.sh) and the CPU scheduler $S/cpu_sched.sh (log $S/cpu_sched.log; keeps 4 benches
 running in the priority order of $S/cpu_prio.txt; one-off python processes take a slot first).
 - t3/L_hold (lgan_bench, gamma held 2/1) and t3/L_def (gamma 2->0.2, 1->0.1), 4000 steps, on
-  t3/V0_s2000_vae.pt. Compare: `python bench/lshow.py "$S/t3/L_*/log.jsonl"`. ~5 s/step on a shared core.
+  t3/V0_s2000_vae.pt. Compare: `python bench/lshow.py "$S/t3/L_*/log.jsonl"`; markdown table: `python
+  $S/ltable.py`. DONE (4000): FD vs decoded 863 (hold) vs 921 (decay; stalled 1007 -> 1010 over 3000-3500),
+  image critic gap +1.11 vs +2.61, latent gap +2.01 vs +3.88. In evidence.md ("Task 3 R1/R2 schedule A/B") and
+  the report (Task 3 root cause 1 "confirmed", results row 3, Task 5's R1/R2 paragraph: L_lat "running").
+- t3/L_lat (image gamma held 2.0, latent 1.0 -> 0.1): isolates the latent critic's schedule (Task 5's D_lat / D_T
+  use 1.0 -> 0.1). Started by $S/llat_watch.sh once L_hold, L_def and V_crop32 have exited (memory); in
+  relaunch.sh's arm loop and cpu_prio.txt (above V_crop32). ~6 h. Decision: if L_lat stalls like L_def or ends
+  clearly worse than L_hold at 3500-4000, hold Task 5's gamma_lat and gamma_T at 1.0 (Task5Config fields, override
+  `{"gamma_lat": [1.0, 1.0], "gamma_T": [1.0, 1.0]}`); if it tracks L_hold, keep Task 5's schedules and say so.
 - t3/V_resize: DONE (stopped at step 2000): psnr 23.04 lpips 0.104 fd 134 (floor 123), seams c4 [0.98, 0.901]
   vs V0 at 2000: 22.03, 0.126, 209, [1.141, 1.308]. Decision made and implemented (c01429d):
   up="resize" in Task 3 `_vae_stage_defaults()` and Task 5 `_vae_stage()` and their smoke configs; VAEConfig

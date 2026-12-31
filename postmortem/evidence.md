@@ -386,6 +386,8 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
 | V_crop32 (3000) | 7.8k | 23.25 | 0.110 | 179.1 |
 | V_crop32 (4000) | 10.5k | 25.01 | 0.072 | 92.0 |
 | V_crop32 (5000) | 14.0k | 26.00 | 0.053 | 43.1 |
+| V_crop32 (6000) | 17.8k | 26.75 | 0.041 | 26.1 |
+| V_crop32 (7000) | 21.7k | 27.50 | 0.035 | 20.4 |
 
 - At equal compute and schedule fraction (crop 4000 vs V0 1000): +4.6 dB, LPIPS 0.072 vs 0.187, FD 92 vs 463. Crop
   step 4000 also beats V0 at step 2000 (2.2x its compute) and V_resize at step 2000 (23.04 dB, 0.104, FD 133.9).
@@ -397,8 +399,39 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   1.001/0.998); V0 at 2000: 1.141/1.308. Milder, still above 1.
 - Critic phase (from step 4200): crop step 5000 (0.61x the compute of V0's step 2000) gives 26.00 dB, LPIPS
   0.053, FD 43.1 against V0's 22.03, 0.126, 209: the lead holds with the critic on. Decision:
-  Task 5's VAE trains on 128 px crops (`_vae_stage().vae_crop = 128`). Crop step 7000 (0.94x) to be added. f8 (Task 3's latent
+  Task 5's VAE trains on 128 px crops (`_vae_stage().vae_crop = 128`). At crop step 7000 (0.94x the compute of
+  V0's step 2000): 27.50 dB, LPIPS 0.035, FD 20.4 (V0 2000: 22.03, 0.126, 209). f8 (Task 3's latent
   shape): t3/V8_crop, V8_res's args + `--crop 32`, against V8_res at steps 1000/2000 (queued).
+
+## Task 3 R1/R2 schedule A/B on a latent-GAN bench (bench/lgan_bench.py; 2026-12-31)
+- Latent GAN on the bench's f4 VAE (V0 at step 2000; 64 px images, 16x16x16 latents), both critics (image and
+  latent) as in Task 3, batch 32, 4000 steps, the same seed and start. Only the R1/R2 schedules differ:
+  L_hold (image 2.0, latent 1.0, held: the fix) and L_def (2.0 -> 0.2 and 1.0 -> 0.1, Task 3's old schedule).
+  FD on 2000 samples against held-out reals and against their VAE reconstructions ("decoded"; the decoder's own
+  FD floor here is 209). One seed.
+
+| step | FD hold / decay | FD vs decoded hold / decay | img gap hold / decay | img d+g hold / decay | img pair std hold / decay | lat gap hold / decay |
+|---|---|---|---|---|---|---|
+| 500 | 3520 / 3457 | 2940 / 2874 | +2.34 / +2.29 | 2.96 / 2.94 | 1.29 / 1.32 | +4.49 / +4.31 |
+| 1000 | 2660 / 2679 | 2114 / 2136 | +1.72 / +1.84 | 2.45 / 2.56 | 1.05 / 1.11 | +2.96 / +3.14 |
+| 1500 | 2177 / 2123 | 1662 / 1604 | +1.48 / +1.76 | 2.15 / 2.38 | 0.89 / 1.05 | +2.62 / +3.06 |
+| 2000 | 1829 / 1781 | 1334 / 1273 | +1.47 / +2.08 | 2.07 / 2.53 | 0.85 / 1.09 | +2.46 / +3.31 |
+| 2500 | 1636 / 1614 | 1168 / 1128 | +1.38 / +2.39 | 1.98 / 2.73 | 0.84 / 1.20 | +2.31 / +3.57 |
+| 3000 | 1477 / 1457 | 1026 / 1007 | +1.28 / +2.53 | 1.91 / 2.87 | 0.82 / 1.31 | +2.17 / +3.76 |
+| 3500 | 1383 / 1431 | 959 / 1010 | +1.20 / +2.61 | 1.85 / 2.88 | 0.79 / 1.38 | +2.07 / +3.87 |
+| 4000 | 1251 / 1319 | 863 / 921 | +1.11 / +2.61 | 1.80 / 2.93 | 0.74 / 1.41 | +2.01 / +3.88 |
+
+- FD vs decoded reals: the decayed arm was 2-5% ahead from step 1500 to 3000 (1% behind at 1000). It stalled
+  from 3000 to 3500 (1007 -> 1010), 75-88% of the way through its schedule (image weight 0.28 -> 0.22), while the
+  held arm kept improving (1026 -> 959). It ended 6% behind (921 vs 863; FD vs reals 1319 vs 1251). Colab's run
+  made no gain after 11.8k of its 15.9k steps (74% of its schedule, image weight ~0.29; its evaluations were
+  ~4k steps apart).
+- Its image critic drifted from step 1500 on: gap, loss sum and pair spread rose to the end while the held
+  arm's fell (at 4000: +2.61 vs +1.11, 2.93 vs 1.80, 1.41 vs 0.74). That is the Colab image critic's course
+  before it blew up (loss sum 1.6-1.7 until 6k steps, 1.9-2.7 over 6k-10k, then 5.5 to 101). The latent
+  critic's gap rose too (+3.88 vs +2.01).
+- Both critics' weights decay in L_def, so this A/B does not say which one stalls it; the Colab logs point to the
+  image critic (the latent critic did not blow up). t3/L_lat (image held, latent decayed) separates the two.
 
 ## Task 3 GAN step cost (bench/task3_cost.py; real Task 3 configs, per sample, 2026-12-31)
 - Forward FLOPs per sample: generator 2.80 G, decoder 4.17 G (64 px, resize up-sampler), image critic 4.51 G,
