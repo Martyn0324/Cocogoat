@@ -534,8 +534,26 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   | arm | step 8000 PSNR / LPIPS / FD | step 9000 PSNR / LPIPS / FD | wall time 7000-9000 |
   | C0 control | 19.554 / 0.1922 / 240.2 | 19.726 / 0.1897 / 237.9 | 3620 s |
   | C1 decoder only (encoder frozen, no KL) | 19.712 / 0.1909 / 237.9 | 19.783 / 0.1899 / 237.4 | 3310 s |
+  | C2 adversarial weight 0.5 (ours 0.1) | 18.537 / 0.2067 / 230.7 | 18.587 / 0.2040 / 229.2 | 3600 s |
   C1 vs C0 at 9000: FD 0.998x, LPIPS 1.001x -> "keeps up". Its step is 14.8% cheaper (VAE part; ~8.6% in wall
   time here, shared machine), under the 20% the rule asked for -> no decoder-only phase recommended for cost.
   Not a rule outcome: freezing the encoder at 58% of the 12000-step schedule cost nothing measurable over 2000
   steps, which is the premise of fine-tuning the decoder after a generator has been trained on the latents.
   FD moved +5.5% from step 7000 to 8000 in C0 while LPIPS and PSNR improved: FD on this bench is noisy at ~5%.
+  C2 vs C0 at 9000: FD 0.963x, LPIPS 1.076x, PSNR -1.14 dB -> "hurts" (LPIPS >= 1.03x); the same at 8000 (FD
+  0.961x, LPIPS 1.075x, -1.02 dB). Its effective adversarial weight at 9000 was 0.134 against C0's 0.019 (adaptive
+  weight x 0.5 vs x 0.1) and its critic's gap 0.61 against 1.63: the decoder fooled the critic more and lost
+  reconstruction quality, with an FD change inside the bench's noise. This agrees with the earlier step-2000
+  comparison (Task 3 root cause 2(c)) later in training: the adversarial weight stays 0.1.
+- E2, GRN from scratch with V8_crop's exact arguments and batches, against V8_crop (PSNR / LPIPS / FD):
+  | step | GRN | V8_crop | FD ratio | LPIPS ratio |
+  | 5000 | 19.338 / 0.2076 / 271.7 | 19.395 / 0.2077 / 284.6 | 0.955 | 0.999 |
+  | 6000 | 19.460 / 0.2000 / 260.8 | 19.452 / 0.1999 / 259.5 | 1.005 | 1.000 |
+  | 7000 | 19.521 / 0.1967 / 241.7 | 19.478 / 0.1973 / 227.8 | 1.061 | 0.997 |
+  Neither "helps" (FD <= 0.95x and LPIPS <= 0.98x at all three) nor "hurts" (FD >= 1.05x or LPIPS >= 1.02x at all
+  three) -> "no measurable difference" (the prediction), for +8.8% step cost. Step 0 identical (FD 3614.6: GRN
+  starts as the identity); 1000: FD 729.6 vs 699.6; 2000: 491.2 vs 489.3. One seed. Context, not tested here:
+  GRN was introduced for masked-autoencoder pre-training (ConvNeXt V2, Woo et al., CVPR 2023, arXiv 2301.00808),
+  and that paper's supplementary table shows small gains for the V2 architecture under plain supervised training
+  and larger ones with the pre-training (read from a search excerpt, not the full table); this VAE trains from
+  scratch, with no masking.

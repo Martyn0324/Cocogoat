@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~22:50 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~23:40 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -262,6 +262,14 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   Predictions: M9 lower MSE than M0 (H-opt supported); M0 still learning at 6000. Order: the two post-hoc A/B
   evaluations, then M0 and M9 (in parallel only if F1 + F2 + 2 x ~2 GiB stays under ~12 GiB; else one after
   the other).
+  DEVIATION from the launch rule and order above (logistics only; E4's readings unchanged): M0 started 23:26 UTC,
+  before the A/B verdict, on a core left idle by C2's end ($S/e4/M0.json, M0.txt, M0_rollout_*.png; pid 24450;
+  VmHWM 1.93 GB). Reason: E4's question (does beta1 = 0 or the run length hold the world model back?) bears on
+  Task 5's config whatever the A/B shows, and F1 + F2 (~9 GiB at their peaks) leave room for only one ~2 GiB job
+  after the A/B ends. M0 and M9 draw identical random streams (torch.manual_seed(0); the optimiser draws none),
+  so running them at different times does not change the comparison. Next: when M0 ends (~01:50), the two
+  post-hoc A/B evaluations one after the other (~5 min each), then M9 (~2.4 h). The A/B verdict itself uses
+  only its pre-registered criteria and does not wait for them.
 
 ## Decoder experiments (user back ~19:20 UTC; decoder = main image-quality bottleneck, user ~19:45)
 User's side conversation ("VAE crop explanation") asked: (1) what Task 3's critics see as real and whether they
@@ -324,6 +332,11 @@ experiments E1-E3"). C2 started 22:26. GRN at 5000: 19.338 / 0.2076 / 271.7 vs V
 (FD 0.955x, LPIPS 0.999x): already neither "helps" (needs LPIPS <= 0.98x at all of 5000/6000/7000) nor "hurts"
 (needs FD >= 1.05x or LPIPS >= 1.02x at all three), so E2's verdict is "no measurable difference" whatever 6000
 and 7000 show; it still runs to 7000 as planned.
+GRN done 23:23: 6000 19.460 / 0.2000 / 260.8 (FD 1.005x, LPIPS 1.000x), 7000 19.521 / 0.1967 / 241.7 (FD 1.061x,
+LPIPS 0.997x): E2 = "no measurable difference" (the prediction). C2 done 23:26: 8000 18.537 / 0.2067 / 230.7, 9000
+18.587 / 0.2040 / 229.2 vs C0: FD 0.963x, LPIPS 1.076x, PSNR -1.14 dB -> E1's C2 rule: "hurts" (LPIPS >= 1.03x);
+the adversarial weight stays 0.1. Both in evidence.md and the report (Task 3 root cause 2 (c), (f), (g)). E1 and
+E2 complete; E3 (F1, F2) starts when the Task 5 A/B ends (orch.sh: C.done and GRN.done exist).
 Schedule ($S/dec/orch.sh, idempotent, logs $S/dec/orch.log): C0 and GRN started 20:28-20:29 UTC (L_lat ended);
 C1 and C2 follow C0; F1 and F2 when the Task 5 A/B ends (~00:30) and C2 and GRN are done, for memory (13.35 GiB limit: latent-GAN arms peak at
 ~4-4.5 GB, A/B arms ~3-4 GB, VAE-bench arms ~2 GB). Outputs $S/dec/<arm>/log.jsonl.
@@ -345,8 +358,10 @@ restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced a
 
 ## Next steps
 1. When results land, fill the "running" items in postmortem.md: the Task 5 cap A/B (~00:30 UTC; root cause 10,
-   draft in $S/t5r_drafts.md) and the decoder experiments E1-E3. (Done: pan proxy, L_hold vs L_def, L_lat,
-   V_crop32, seams A/B, Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res.)
+   draft in $S/t5r_drafts.md; visual check of its final rollout and image grids, remembering the VAE confound),
+   E3 (F1/F2, ~07:00-10:00 UTC; Task 3 root cause 2 (g)) and E4 (M0 ~01:50, then the post-hoc A/B fading, then
+   M9 ~04:30; Task 5 root cause 10). (Done: pan proxy, L_hold vs L_def, L_lat, V_crop32, seams A/B, Task 1
+   C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res, E1, E2.)
 2. Optional benches (CPU-cheap first): SR with a 1x1 conv before the last pixel shuffle (sr_bench; -24% SR
    FLOPs, quality unknown).
 3. Full pytest before the final commit.

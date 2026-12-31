@@ -259,7 +259,9 @@ noise only: one training run per arm).
    VAE accounts for a large share of the gap. Levers, in order of evidence: (a) a longer VAE budget (its training
    LPIPS was still falling with the learning rate at its floor); (b) a wider decoder with the same latent space
    (`VAEConfig.decoder_channels`; Zhu et al., arXiv 2306.04632); (c) the adversarial weight: 0.5 was not better
-   than 0.1 on the bench (step 2,000: LPIPS 0.214 vs 0.199, PSNR 19.0 vs 19.7, FD 534 vs 564), so it stays at 0.1;
+   than 0.1 on the bench (step 2,000: LPIPS 0.214 vs 0.199, PSNR 19.0 vs 19.7, FD 534 vs 564), nor late in
+   training (E1 below: from step 7000 of the f8 bench VAE, at step 9000 LPIPS 1.076x, PSNR -1.14 dB, FD 0.963x,
+   inside the bench's ~5% FD noise), so it stays at 0.1;
    (d) the resize up-sampler, now Task 3's setting (*done*, tested). On the 64 px bench it was sharper at equal
    steps: LPIPS 0.104 vs 0.126, FD 134 vs 209 at step 2000 (Task 5 root cause 4). An f8 bench VAE (Task 3's latent
    shape) agrees by a wider margin: at step 2000, 19.1 vs 17.4 dB, LPIPS 0.229 vs 0.284, FD 396 vs 1486, and the
@@ -270,6 +272,19 @@ noise only: one training run per arm).
    Task 5 review, "Image quality" item 2). On an f8 bench VAE (Task 3's latent shape: 4x4 latents in a crop) the
    margin is smaller but holds: at 0.95x the compute, 19.5 vs 19.1 dB, LPIPS 0.197 vs 0.229, FD 228 vs 396 (floor
    123), with mild seams at the 8 px latent cell (1.12/1.08).
+   (f) Tested at the user's request on the f8 bench VAE (2026-12-31; criteria fixed before the runs, one seed each;
+   evidence.md "Decoder experiments E1-E3"); none is adopted. *GRN*, the global response normalisation of
+   ConvNeXt V2 blocks (`VAEConfig.grn`, opt-in, tested): no measurable difference over 7000 steps from scratch
+   (FD 0.955x / 1.005x / 1.061x and LPIPS 0.999x / 1.000x / 0.997x at steps 5000 / 6000 / 7000) for +8.8% step
+   cost. *A lower KL weight*: not run. The KL term's gradient on the encoder is 2.4% of the reconstruction
+   terms', and decoding a posterior sample instead of its mean costs 0.007 dB, so it has little to free. *A
+   decoder-only phase* (encoder frozen at 58% of the schedule): it keeps up with full training (FD 0.998x, LPIPS
+   1.001x after 2000 more steps), but its step is only 14.8% cheaper, under the 20% the rule asked for. That a
+   frozen encoder cost nothing measurable is the premise of (g).
+   (g) Fine-tuning the decoder in the GAN stage against an image critic that sees real pixels (E3,
+   `bench/lgan_bench.py --img_real pixels --dec_ft 1`, with a frozen-decoder arm that isolates the real-pixel
+   critic; Task 3's critics see decoded reals, as they have since its first commit). *Running* on the CPU bench;
+   criteria in CHECKPOINT.md.
 
 **Cost** (*measured* FLOPs, `bench/task3_cost.py`): ~90 GFLOPs per sample and step, of which the image critic
 is 52%, the decoder 23% (its two decodes of real latents 9%), the generator 12% and the latent critic 12%. No cheap
@@ -512,6 +527,9 @@ own backward pass, which any trainer pays. Remaining levers, in order of size:
 **Image quality: the cap is the VAE decoder.** Every generated frame is a decoded latent, so nothing downstream can
 look better than the VAE's reconstructions: rFID 51 at 256 px, blur, and seams at latent-cell rows. The VAE got
 7.5k steps (1.5 h); Task 3's needed 39.5k to lose its seams.
+The decoder experiments asked for on 2026-12-31 (GRN, the KL weight, a decoder-only phase, the adversarial weight,
+decoder fine-tuning against real pixels) ran on Task 3's f8 bench VAE; `train_vae` is shared, so they apply to
+Task 5's VAE too: Task 3 root cause 2 (c), (f), (g).
 1. Longer VAE budget (run plan step 3). Seams: the resize up-sampler, now the Task 3 and Task 5 setting (f4 and f8
    benches: no seams, and sharper at equal steps and at equal compute; Task 5 root cause 4).
 2. Train the VAE on 128 px random crops of the 256 px frames (*done*, now Task 5's setting, tested): 3.5x fewer
