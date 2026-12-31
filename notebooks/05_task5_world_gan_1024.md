@@ -52,6 +52,7 @@ The world-GAN stage ran out of GPU memory at the first batch (3.1 GB of saved ac
 recomputes world-model and decoder activations in the backward pass (0.43 GB per clip), rolls out with a
 key/value cache, and encodes the training frames once instead of every step (`precompute_latents`): about 2.4x
 fewer FLOPs per step, and 4.5 GB of latents on the GPU instead of 13.4 GB of frames. The world model's first
-predictions in a generated video are now trained too (`wm_mse_ctx` in the logs). Give the VAE stage a much longer
-budget than 1.5 h: it reached 7.5k steps, and its blur and seams cap the quality of every frame. Details:
+predictions in a generated video are now trained too (`wm_mse_ctx` in the logs). Use a new `RUN_DIR` and give the
+VAE stage a much longer budget than 1.5 h: it reached 7.5k steps, and its blur and seams cap the quality of every
+frame (on the old folder, a higher VAE_HOURS would reuse the finished 1.5 h VAE). Details:
 `postmortem/postmortem.md`, Task 5 and the Task 5 review.

@@ -34,12 +34,18 @@ the CPU benches that produced the new measurements are in `bench/`.
 2. **Task 3.** New `RUN_DIR` (the VAE changes the latent space, so the GAN must be retrained with it). Give the VAE
    stage the longest budget you can afford (it was still improving after 2 h), then the GAN with the held gamma
    (default now). Keep the VAE's adversarial weight at 0.1.
-3. **Task 5.** VAE first, with a much longer budget than 1.5 h (it reached 7.5k steps; Task 3's VAE needed 39.5k
-   to lose its seams and stop improving fast). Then the world GAN (gradient checkpointing is on by default).
-4. **Task 1.** Same settings; the run now logs the critic's logit level and pair spread (`logit_mean`,
-   `pair_std`). If it collapses again, a drifting level points at precision (candidate 1); a stable level with a
-   growing spread points at candidates 2-3.
-5. **Task 4.** Only if more base budget is available: the base stage was still improving.
+3. **Task 5.** New `RUN_DIR`: a finished VAE stage is never extended (raising VAE_HOURS on the old folder would
+   reuse the 1.5 h VAE), and the world GAN must train on the new VAE's latents. Set VAE_HOURS well above 1.5 (it
+   reached 7.5k steps; Task 3's VAE needed 39.5k to lose its seams and stop improving fast), then GAN_HOURS and
+   SR_HOURS as before. The new folder repeats the data stage (~15-25 min of download and decoding).
+4. **Task 1.** New `RUN_DIR` (e.g. `runs/task1_v3`: on `task1_v2` the finished run would be skipped, or with a
+   larger budget continue from the collapsed weights), same settings. The run now logs the critic's logit level
+   and pair spread (`logit_mean`, `pair_std`). If it collapses again, a drifting level points at precision
+   (candidate 1); a stable level with a growing spread points at candidates 2-3.
+5. **Task 4.** Only if more base budget is available: the base stage was still improving. Raise BASE_HOURS on the
+   same `RUN_DIR` to continue it (the SR stage is kept and the final evaluation re-runs). The schedules stretch to
+   the new budget, so training resumes partway along them: from 7 to 10 h, at the 70% point, where the learning
+   rate is back up by about a fifth of its start-to-end range.
 
 ## Task 1: 64 px class-conditional GAN
 
