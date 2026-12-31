@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~15:20 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~17:00 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -85,6 +85,10 @@ root cause 3, expected result, "Image quality" item 2, Task 3 lever (e)), eviden
 Suite: 84 passed. 13a019a archiving test covers crop changes (85 tests). d2a97b8 gamma A/B result + crop
 6000/7000; c6fcf74 run plan overrides; 7d83bec Task 3 write-up; 9690b0e crop 8000; 4e0b745 bench import
 cleanup; a9a1bae checkpoint; 1b1fea4 evidence "f8 VAE: up-sampler and crop A/B" (interim, step 1000).
+2e3858c notebook headers name RUN_DIR's new defaults; 64fe94b f8 up-sampler result (report + evidence);
+16cd86b Task 5 world-GAN: FD reference frames from their own seed + resume test (report Task 5 item 9; 5
+mutations caught); THIS COMMIT: Task 3 VAE trains on 32 px crops (`_vae_stage_defaults().vae_crop = 32`),
+notebook 03 gets OVERRIDE, report/evidence/guide. Full suite at 64fe94b: 85 passed (331.6 s); +1 test since.
 pyflakes (scratch venv $S/ipy_env) on the session's files: the "undefined name" reports in task4_hires.py and
 task5_world_gan.py are false positives (names deleted by `del` after the closures' last calls; no closure
 escapes); the rest are unused imports in older code, left alone.
@@ -133,10 +137,10 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   by the decoder's up-sampling cost: see vae_cost.py --up) and the seam ratios.
   STEP 1000 (in evidence.md): sub 16.91 dB / 0.314 / FD 1797, seams c8 1.75/1.80; res 18.44 / 0.270 / 572,
   c8 1.04/0.88 but c2 0.77/0.74 (2 px rows/columns 25% smoother: check at 2000). Table: `python $S/v8table.py`.
-  After step 2000: finish the evidence section, then report Task 3 root cause 2(d) ("transfer untested") and
-  Task 5 root cause 4 ("Not tested: ... f8"), and the CHECKPOINT.
-- PREPARED, NOT COMMITTED (patch $S/task3_crop.patch and `git stash` "task3-crop-prepared"; tests pass, a mutation to
-  0 is caught): Task 3 `_vae_stage_defaults()` gets `c.vae_crop = 32` (comment: ~3x fewer FLOPs over the schedule,
+  DONE (both stopped at 2000): res 19.11 / 0.229 / 396 vs sub 17.43 / 0.284 / 1486; sub seams c8 1.57/1.74.
+  In the report (64fe94b). V8_crop DONE (stopped at 7000): 19.48 / 0.197 / 228 at 0.95x V8_res-2000's compute
+  -> Task 3 crops (this commit). Reconstruction grids (dataset images, never commit): $S/viz/*.png.
+- DONE (this commit; the stash was applied): Task 3 `_vae_stage_defaults()` gets `c.vae_crop = 32` (comment: ~3x fewer FLOPs over the schedule,
   vae_cost.py --task 3: 7.0 / 13.8 vs 28.2 / 38.0 GFLOPs per image before / after the critic), smoke_config
   `cfg.vae_stage.vae_crop = _vae_stage_defaults().vae_crop`, and test_task3_smoke_run_goes_end_to_end records
   t2.random_crops sizes and asserts {(64, 32)}. Apply (`git stash pop`) only if V8_crop beats V8_res at equal

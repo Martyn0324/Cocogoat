@@ -52,6 +52,9 @@ schedule stalled at the same point of its schedule (~75%) and ended 6% behind th
 FID against real images, so retrain in a new `RUN_DIR` with the longest VAE budget you can afford, keeping the
 VAE's adversarial weight at 0.1 (`postmortem/postmortem.md`, Task 3). The VAE's decoder now up-samples by
 resize-convolution (`up="resize"`). On a 64 px bench it had no latent-cell seams and was sharper than the old
-sub-pixel decoder, at equal steps and at equal compute. The best periodic checkpoint is now exported with a full
-50k evaluation (`gan/G_ema_best.pt`, `gan/samples/best.png`); the final evaluation no longer competes with it for
-"best".
+sub-pixel decoder, at equal steps and at equal compute. The VAE also trains on 32 px random crops of the 64 px
+images: about 3x fewer FLOPs per step, so about 3x more steps in the same budget (evaluation, samples and latent
+statistics use whole images). On a bench VAE with Task 3's latent shape, crops beat whole images at equal compute;
+`OVERRIDE = '{"vae_stage": {"vae_crop": 0}}'` turns them off. The best periodic checkpoint is now exported with a
+full 50k evaluation (`gan/G_ema_best.pt`, `gan/samples/best.png`); the final evaluation no longer competes with it
+for "best".

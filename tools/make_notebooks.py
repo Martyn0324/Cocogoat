@@ -249,9 +249,12 @@ for ds in ['mmnist', 'shelter']:
 VAE_HOURS, GAN_HOURS = 1.0, 3.0
 # Post-mortem rerun (R1/R2 weights held at 2.0 / 1.0): a NEW folder, so the VAE trains again with VAE_HOURS
 # (its LPIPS was still falling after 2 h: the post-mortem suggests the longest VAE budget you can afford).
-RUN_DIR = '/content/drive/MyDrive/Cocogoat/runs/task3_v2'""",
+RUN_DIR = '/content/drive/MyDrive/Cocogoat/runs/task3_v2'
+# The VAE now trains on 32 px crops of the 64 px images (~3x fewer FLOPs per step; evaluated on whole images);
+# OVERRIDE = '{"vae_stage": {"vae_crop": 0}}' trains it on whole images as before.
+OVERRIDE = '{}'""",
             """# 6) VAE, then latent GAN (resumes automatically after a disconnect)
-!python -m cocogoat.tasks.task3_latent_gan --dataset genshin --vae_hours {VAE_HOURS} --hours {GAN_HOURS} --run_dir {RUN_DIR}""",
+!python -m cocogoat.tasks.task3_latent_gan --dataset genshin --vae_hours {VAE_HOURS} --hours {GAN_HOURS} --run_dir {RUN_DIR} --override '{OVERRIDE}'""",
             """# 7) Results
 from IPython.display import Image, Markdown, display
 run = RUN_DIR

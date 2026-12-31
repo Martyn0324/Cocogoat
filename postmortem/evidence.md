@@ -468,6 +468,8 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
 | V8_crop (3000) | 8.5k | 18.99 | 0.236 | 378.0 | |
 | V8_crop (4000) | 11.3k | 19.28 | 0.220 | 334.6 | 1.11/1.14; 1.05/1.09; 1.10/1.12 |
 | V8_crop (5000) | 15.1k | 19.40 | 0.208 | 284.6 | |
+| V8_crop (6000) | 19.1k | 19.45 | 0.200 | 259.5 | |
+| V8_crop (7000) | 23.2k | 19.48 | 0.197 | 227.8 | 1.12/1.08; 1.06/1.05; 1.05/1.07 |
 
 - Real test images: cell 8 1.03/1.00, cell 4 1.00/1.00, cell 2 1.00/1.00.
 - Up-sampler: the f4 result holds at f8, by a wider margin. At step 2000 resize leads by 1.7 dB, LPIPS 0.229 vs
@@ -479,9 +481,15 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
 - Open: the resize decoder's cell edges are smoother than elsewhere, most at 2 px (0.79/0.79 at step 2000, 0.77/0.74
   at 1000; f4: 0.99/0.92). That is about the size of the sub-pixel decoder's 2 px seams (1.11/1.19), in the other
   direction, and not apparent in the six reconstructions. Cause not tested.
-- Crops (interim): V8_crop at step 4000 (the compute of V8_res at step 1000) leads it: 19.28 vs 18.44 dB, LPIPS
-  0.220 vs 0.270, FD 335 vs 572. At step 5000 (critic on; 0.62x the compute of V8_res at step 2000) it leads V8_res
-  at step 2000: 19.40 vs 19.11 dB, 0.208 vs 0.229, FD 285 vs 396. The margin is far smaller than at f4 (+0.8 vs
-  +4.6 dB at the first equal-compute point). One untested reading: on 4x4 latent crops 12 of 16 latent cells touch
-  the zero-padded border (f4's crops: 28 of 64), so training sees mostly border context. Task 5's crops have 16x16
-  latents. Crop seams at step 4000: 1.11/1.14 at 8 px (V8_res at step 1000: 1.04/0.88). Step 7000 (0.95x) decides.
+- Crops: at equal compute crop training leads at both points. Step 4000 against V8_res at step 1000: 19.28 vs
+  18.44 dB, LPIPS 0.220 vs 0.270, FD 335 vs 572. Step 7000 (0.95x the compute of V8_res at step 2000): 19.48 vs
+  19.11 dB, LPIPS 0.197 vs 0.229, FD 228 vs 396 (excess over the floor 105 vs 273). It led V8_res at step 2000
+  already at 0.62x (step 5000) and 0.79x (step 6000) of that compute. The margin is far smaller than at f4 (+0.4 vs
+  +5.5 dB at the second point). One untested reading: on 4x4 latent crops 12 of 16 latent cells touch the
+  zero-padded border (f4's crops: 28 of 64), so training sees mostly border context. Task 5's crops have 16x16
+  latents.
+- Crop seams at step 7000: 1.12/1.08 at 8 px, 1.06/1.05 at 4 px, 1.05/1.07 at 2 px (V8_res at step 2000:
+  0.96/0.86, 0.90/0.83, 0.79/0.79): mild seams at the latent cell, smaller deviations from 1 at 4 and 2 px. In six
+  test reconstructions the crop arm is visibly sharper (hair strands, eyes) and shows no stripes.
+- Decision: Task 3's VAE trains on 32 px crops of its 64 px images (`_vae_stage_defaults().vae_crop = 32`; smoke
+  run too; `test_task3_smoke_run_goes_end_to_end` records every VAE batch's crop; a mutation to 0 is caught).

@@ -606,15 +606,24 @@ def test_task1_smoke_run_with_its_opt_in_options_goes_end_to_end(tmp_path, monke
 
 
 def test_task3_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
-    """VAE stage (resize decoder, adversarial phase with vae_backward), latent encoding, latent GAN, final eval."""
+    """VAE stage (resize decoder, half-side crops as in the full run, adversarial phase with vae_backward), latent
+    encoding, latent GAN, final eval."""
     import json
 
     import numpy as np
 
     import cocogoat.tasks.task1_gan64 as t1
+    import cocogoat.tasks.task2_world as t2
     import cocogoat.tasks.task3_latent_gan as t3
 
     monkeypatch.setattr(t1, "LOCAL_CACHE", tmp_path / "cache")
+    crops, random_crops = [], t2.random_crops
+
+    def recording_crops(x, size):
+        crops.append((x.shape[-1], size))
+        return random_crops(x, size)
+
+    monkeypatch.setattr(t2, "random_crops", recording_crops)
     arr = tmp_path / "images.npy"
     np.save(arr, np.random.default_rng(0).integers(0, 256, (120, 64, 64, 3), dtype=np.uint8))
     run = tmp_path / "task3_smoke"
@@ -622,6 +631,7 @@ def test_task3_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
              "--device", "cpu", "--override", '{"eval_n": 32, "final_eval_n": 128}'])
     assert (run / "vae" / "DONE").exists() and (run / "gan" / "DONE").exists()
     assert torch.load(run / "vae" / "vae.pt", weights_only=False)["vae_config"]["up"] == "resize"
+    assert crops and set(crops) == {(64, 32)}  # every VAE training batch was cropped, to half the side
     summary = json.loads((run / "gan" / "final_metrics.json").read_text())
     final = summary["final"]
     assert all(np.isfinite(final[k]) for k in ("fid", "vs_decoded_fid", "vae_floor_fid"))

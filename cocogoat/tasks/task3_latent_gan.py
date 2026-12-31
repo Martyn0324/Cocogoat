@@ -76,6 +76,11 @@ def _vae_stage_defaults() -> Task2Config:
     # Resize up-sampling: no latent-cell seams, and sharper at equal steps on the 64 px bench (postmortem, Task 5
     # review, "Image quality" item 1). VAEConfig's default stays "subpixel" for checkpoints saved without the field.
     c.vae = VAEConfig(up="resize")
+    # Half-side random crops; evaluation, samples and latent statistics still use whole images. Over the schedule a
+    # step costs ~3x fewer FLOPs (vae_cost.py --task 3: 7.0 / 13.8 vs 28.2 / 38.0 GFLOPs per image before / after
+    # the critic starts), so the budget buys ~3x more steps. On an f8 bench VAE (this latent shape) crops were
+    # sharper than whole images at equal compute (postmortem/evidence.md, "f8 VAE: up-sampler and crop A/B").
+    c.vae_crop = 32
     return c
 
 
@@ -131,6 +136,7 @@ def smoke_config(cfg: Task3Config) -> Task3Config:
     cfg.vae_stage = task2_world.smoke_config(Task2Config())
     cfg.vae_stage.max_steps = 4
     cfg.vae_stage.vae.up = _vae_stage_defaults().vae.up  # the full run's up-sampler
+    cfg.vae_stage.vae_crop = _vae_stage_defaults().vae_crop  # and its crops (32 of 64 px)
     cfg.G = LatentGeneratorConfig(z_global_dim=8, w_dim=16, cond_dim=8, width=32, depth=2, heads=2, expansion=2.0)
     cfg.D_img = DiscriminatorConfig(channels={64: 16, 32: 16, 16: 24, 8: 32, 4: 32}, blocks=1, expansion=2.0, heads=2)
     cfg.D_lat = DiscriminatorConfig(resolution=8, in_channels=16, channels={8: 32, 4: 32}, blocks=1, attn_res=(8,),
