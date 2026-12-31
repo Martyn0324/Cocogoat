@@ -116,7 +116,9 @@ RUN_DIR = '/content/drive/MyDrive/Cocogoat/runs/task1_v3'
 # Transitional conditioning (Shahbazi et al. 2022, against within-class collapse): the class input is phased in
 # between 10% and 30% of HOURS; the critic scores images with and without the class, with separate losses.
 # 32 px bench, one seed: FD 466 with it vs 609 without at the end, no collapse in either arm. '{}' turns it off
-# (then this run tests the fp32 critic head alone).
+# (then this run tests the fp32 critic head alone). If this run collapses again, rerun in a new RUN_DIR with
+# '{"cond_transition": [0.1, 0.3], "mbstd_same_class": true}': each group of the critic's minibatch statistic then
+# holds one class, so the critic can see a class collapsing to one image (postmortem, Task 1, candidate 2).
 OVERRIDE = '{"cond_transition": [0.1, 0.3]}'""",
             """# 6) Training (resumes automatically after a disconnect). At the end both the final model and the best
 #    checkpoint seen during training are evaluated on 50k samples (G_ema_final.pt / G_ema_best.pt).

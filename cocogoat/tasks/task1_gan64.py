@@ -96,6 +96,12 @@ class Task1Config:
     # (unconditional) to 1; the critic scores images unconditionally and per class with separate losses,
     # L_uc + lambda L_c. () = conditional from the start, as in the Colab runs.
     cond_transition: tuple = ()
+    # Candidate fix for a within-class collapse (postmortem, Task 1, candidate 2): the critic's minibatch-std
+    # feature groups samples i, i + n/g, ... of a batch, and with independent classes a group rarely holds one
+    # class twice, so it cannot see a class collapsing to one image. True: every batch tiles a list of
+    # batch / mbstd_group classes, so each group shares a class (reals and fakes alike: fakes take the reals'
+    # labels). Needs class labels and a batch divisible by D.mbstd_group. Off in the Colab runs.
+    mbstd_same_class: bool = False
     reg_every: int = 8
     reg_fp32: bool = False              # R1/R2 passes in bf16 (fp32 is ~2x slower)
     xflip: bool = True
@@ -238,6 +244,10 @@ def run(cfg: Task1Config) -> dict:
         G = Generator(cfg.G).to(device)
         D = Discriminator(cfg.D).to(device)
         D.two_branch = bool(cfg.cond_transition) and num_classes > 0
+        tile = cfg.D.mbstd_group if cfg.mbstd_same_class else 0  # classes tiled into the minibatch-std groups
+        if tile:
+            assert num_classes > 0 and cfg.D.mbstd_group > 1 and cfg.batch % tile == 0, \
+                (num_classes, cfg.D.mbstd_group, cfg.batch)
         if cfg.channels_last and device.type == "cuda":
             G = G.to(memory_format=torch.channels_last)
             D = D.to(memory_format=torch.channels_last)
@@ -319,13 +329,13 @@ def run(cfg: Task1Config) -> dict:
 
         def train_step(g_net):
             # ---- discriminator step ----
-            x_real, c = bank.sample(cfg.batch)
+            x_real, c = bank.sample(cfg.batch, tile_classes=tile)
             z = torch.randn(cfg.batch, cfg.G.z_dim, device=device)
             with torch.no_grad(), autocast(device, cfg.amp):
                 x_fake = g_net(z, c)
             d_stats = trainer.d_step({"img": x_real}, {"img": x_fake}, c, step)
             # ---- generator step ----
-            x_real, c = bank.sample(cfg.batch)
+            x_real, c = bank.sample(cfg.batch, tile_classes=tile)
             z = torch.randn(cfg.batch, cfg.G.z_dim, device=device)
             with autocast(device, cfg.amp):
                 x_fake = g_net(z, c)

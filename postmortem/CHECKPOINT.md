@@ -70,10 +70,14 @@ CriticSlot.class_weight, GP and gap/pair_std/logit_mean on psi + w*class, logs d
 assert. best/final checkpoints store cond_scale; finalize_best restores it. Tests: 3 unit + Task 1 e2e smoke
 (first Task 1 end-to-end test); 5 mutations caught. torch.compile (aot_eager, inductor; CPU) follows the
 in-place buffer with one frame.
-NEXT COMMIT (this checkpoint's): Tasks 1 and 3 final evaluations use track_best=False (a 50k final FID beat 10k
+a2767d8: Tasks 1 and 3 final evaluations use track_best=False (a 50k final FID beat 10k
 periodic ones by sample-count bias alone and replaced best_G_ema.pt; reproduced in the smoke tests with
 eval_n 32 / final_eval_n 128, mutation-checked); Task 3 finalize_best (G_ema_best.pt, samples/best*.png,
 summary["best"]); notebook 03 shows best*.png; bench: vae_bench --reseed, seam_check cells f..2. Suite: 83 passed.
+06fd28a draft removed; d00c581 READMEs. NEXT COMMIT (this checkpoint's): Task 1 candidate fix 2 as an option,
+off: Task1Config.mbstd_same_class -> GPUImageBank.sample(tile_classes=D.mbstd_group) (tests: test_data.py
+test_image_bank_can_tile_class_lists..., e2e test_task1_smoke_run_with_its_opt_in_options...; 5 mutations caught);
+report, notebook 01 comment and write-up name the override for a collapse rerun. Suite: 84 passed.
 Full suite after 2e1bc7f: 74 passed (203 s, OMP_NUM_THREADS=1); after 9357f6c: 79 passed. Run tests with
 OMP_NUM_THREADS=1 while benches run: with default threads one smoke test took 155 s instead of 12 s.
 

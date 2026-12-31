@@ -566,10 +566,11 @@ def test_tasks_3_and_5_train_resize_vaes_and_saved_vaes_keep_their_up_sampler(tm
         assert len(ups) == 2 and all(isinstance(m, cls) for m in ups)
 
 
-def test_task1_smoke_run_with_transitional_conditioning_goes_end_to_end(tmp_path, monkeypatch):
-    """Class-conditional run with the class phased in: trains, evaluates, and exports the best checkpoint with the
-    class scale it was evaluated at (the scale is not part of the weights). The final evaluation uses 4x the
-    periodic sample count (as on Colab: 50k vs 10k) and must not replace the best periodic checkpoint."""
+def test_task1_smoke_run_with_its_opt_in_options_goes_end_to_end(tmp_path, monkeypatch):
+    """Class-conditional run with the class phased in and same-class minibatch-std groups: trains, evaluates, and
+    exports the best checkpoint with the class scale it was evaluated at (the scale is not part of the weights).
+    The final evaluation uses 4x the periodic sample count (as on Colab: 50k vs 10k) and must not replace the best
+    periodic checkpoint."""
     import json
 
     import numpy as np
@@ -577,11 +578,20 @@ def test_task1_smoke_run_with_transitional_conditioning_goes_end_to_end(tmp_path
     import cocogoat.tasks.task1_gan64 as t1
 
     monkeypatch.setattr(t1, "LOCAL_CACHE", tmp_path / "cache")
+    tiles, sample = [], t1.GPUImageBank.sample
+
+    def recording_sample(self, batch, generator=None, tile_classes=0):
+        tiles.append(tile_classes)
+        return sample(self, batch, generator, tile_classes)
+
+    monkeypatch.setattr(t1.GPUImageBank, "sample", recording_sample)
     arr = tmp_path / "images.npy"
     np.save(arr, np.random.default_rng(0).integers(0, 256, (96, 64, 64, 3), dtype=np.uint8))
     run = tmp_path / "task1_smoke"
     t1.main(["--smoke", "--dataset", "array", "--data_path", str(arr), "--num_clusters", "4", "--run_dir", str(run),
-             "--device", "cpu", "--override", '{"cond_transition": [0.0, 1.0], "eval_n": 32, "final_eval_n": 128}'])
+             "--device", "cpu", "--override",
+             '{"cond_transition": [0.0, 1.0], "mbstd_same_class": true, "eval_n": 32, "final_eval_n": 128}'])
+    assert tiles.count(4) == 2 * 9  # both batches of each of the 9 steps fill the critic's groups of 4 by class
     summary = json.loads((run / "final_metrics.json").read_text())
     assert summary["num_classes"] == 4 and np.isfinite(summary["final"]["fid"])
     logs = [json.loads(line) for line in (run / "metrics.jsonl").read_text().splitlines()]

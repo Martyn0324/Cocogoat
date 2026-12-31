@@ -199,14 +199,33 @@ class GPUImageBank:
     def to_float(x_uint8: torch.Tensor) -> torch.Tensor:
         return x_uint8.float().div_(127.5).sub_(1.0)
 
-    def sample(self, batch: int, generator: torch.Generator | None = None):
-        idx = torch.randint(len(self), (batch,), device=self.device, generator=generator)
+    def sample(self, batch: int, generator: torch.Generator | None = None, tile_classes: int = 0):
+        """Random images (uniform over the bank). With ``tile_classes=g`` (integer labels): ``batch // g`` classes
+        are drawn in proportion to their sizes and that list is tiled g times, an image drawn uniformly from its
+        class for each place, so samples i, i + batch/g, ... share a class: the groups of ``MinibatchStd(g)``, whose
+        feature then measures within-class variety (each image still comes up equally often)."""
+        if tile_classes:
+            assert batch % tile_classes == 0, f"batch {batch} must be a multiple of tile_classes {tile_classes}"
+            idx = self._class_tiled_indices(batch, tile_classes, generator)
+        else:
+            idx = torch.randint(len(self), (batch,), device=self.device, generator=generator)
         x = self.to_float(self.images[idx])
         if self.xflip:
             flip = torch.rand(batch, device=self.device, generator=generator) < 0.5
             x = torch.where(flip[:, None, None, None], x.flip(3), x)
         y = self.labels[idx] if self.labels is not None else None
         return x, y
+
+    def _class_tiled_indices(self, batch: int, g: int, generator: torch.Generator | None) -> torch.Tensor:
+        assert self.labels is not None and self.labels.dtype == torch.long, "tile_classes needs integer labels"
+        if not hasattr(self, "_by_class"):  # image indices sorted by class, and each class's offset and size
+            counts = torch.bincount(self.labels)
+            self._by_class = (torch.argsort(self.labels, stable=True), torch.cumsum(counts, 0) - counts, counts)
+        order, start, counts = self._by_class
+        cls = torch.multinomial(counts.float(), batch // g, replacement=True, generator=generator).repeat(g)
+        u = torch.rand(batch, device=self.device, generator=generator)
+        pos = (u * counts[cls]).long().clamp_max(counts[cls] - 1)
+        return order[start[cls] + pos]
 
     def iterate(self, batch: int, limit: int | None = None):
         n = len(self) if limit is None else min(limit, len(self))

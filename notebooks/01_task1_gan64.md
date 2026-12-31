@@ -56,4 +56,5 @@ now runs in fp32 under bf16 autocast, and the run logs the critic's logit level 
 conditioning, Shahbazi et al. 2022: `OVERRIDE = '{"cond_transition": [0.1, 0.3]}'`; `'{}'` turns it off). Rerun in
 the new folder `runs/task1_v3`. If it no longer collapses, the run cannot say which of the two changes fixed it; if it
 collapses again, neither did, and the blind spot of the minibatch statistic is the remaining candidate
-(`postmortem/postmortem.md`, Task 1).
+(`postmortem/postmortem.md`, Task 1). Its candidate fix is an option, off by default: add `"mbstd_same_class": true`
+to `OVERRIDE` so that each group of the critic's minibatch statistic holds one class.
