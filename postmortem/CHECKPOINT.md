@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~17:00 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~17:30 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -87,15 +87,20 @@ Suite: 84 passed. 13a019a archiving test covers crop changes (85 tests). d2a97b8
 cleanup; a9a1bae checkpoint; 1b1fea4 evidence "f8 VAE: up-sampler and crop A/B" (interim, step 1000).
 2e3858c notebook headers name RUN_DIR's new defaults; 64fe94b f8 up-sampler result (report + evidence);
 16cd86b Task 5 world-GAN: FD reference frames from their own seed + resume test (report Task 5 item 9; 5
-mutations caught); THIS COMMIT: Task 3 VAE trains on 32 px crops (`_vae_stage_defaults().vae_crop = 32`),
-notebook 03 gets OVERRIDE, report/evidence/guide. Full suite at 64fe94b: 85 passed (331.6 s); +1 test since.
+mutations caught); 7de1b18 Task 3 VAE trains on 32 px crops (`_vae_stage_defaults().vae_crop = 32`),
+notebook 03 gets OVERRIDE, report/evidence/guide. THIS COMMIT: SR up-sampler A/B result (SR keeps sub-pixel;
+report Task 5 root cause 4, evidence), bench/t5_rehearsal.py (Task 5 dress rehearsal driver).
+Full suite at 64fe94b: 85 passed (331.6 s); +1 test since (world-GAN resume).
 pyflakes (scratch venv $S/ipy_env) on the session's files: the "undefined name" reports in task4_hires.py and
 task5_world_gan.py are false positives (names deleted by `del` after the closures' last calls; no closure
 escapes); the rest are unused imports in older code, left alone.
 Full suite after 2e1bc7f: 74 passed (203 s, OMP_NUM_THREADS=1); after 9357f6c: 79 passed. Run tests with
 OMP_NUM_THREADS=1 while benches run: with default threads one smoke test took 155 s instead of 12 s.
 
-## Running jobs ($S = /tmp/claude-0/s/896917236125/scratchpad; the scratchpad survived one worker restart)
+## Running jobs ($S = /tmp/claude-0/s/896917236125/scratchpad; the scratchpad survived two worker restarts)
+Second restart ~17:03 UTC killed every job. L_lat was restarted by hand at 17:05 (resumed at step 1501); S_res
+was lost at step 1000 (decided from that point, not rerun: see evidence "SR up-sampler A/B"). relaunch.sh now
+also restarts the Task 5 rehearsal (t5r) and is otherwise safe to rerun (every arm checks its done marker).
 After a worker restart (all background jobs die), run `cd $S && setsid nohup ./relaunch.sh > relaunch.log 2>&1
 < /dev/null &`: it restarts every unfinished bench from its resume.pt (saved at each evaluation), the watchers
 ($S/vres_watch.sh, $S/t1_chain.sh) and the CPU scheduler $S/cpu_sched.sh (log $S/cpu_sched.log; keeps 4 benches
@@ -154,9 +159,13 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   the bench reseeds after building the net). Lowest priority in cpu_prio.txt, started 11:15 UTC (paused until a
   slot frees). No resume support: after a worker restart, start them again from scratch (same command; see
   `$S/t4/S_*/args.json`). Compare psnr/lpips and sr_c2/sr_c4 (seam ratios; real ~1.0, bicubic ~1.06-1.09) at
-  equal steps; the FLOPs per step are equal by construction (tested). If resize wins: set `SRConfig(up="resize")`
-  for Task 5's SR stage (fresh in task5_v2), never as the SRConfig default (Task 4's trained SR loads by its
-  saved config, which predates the field).
+  equal steps; the FLOPs per step are equal by construction (tested). DONE: tie at step 1000 (18.29/0.226 vs
+  18.24/0.227) but resize has row seams 1.32/1.26 (sub 0.97/0.90) -> SR keeps sub-pixel (report + evidence).
+- t5r/run (bench/t5_rehearsal.py, started 17:12 UTC, 3 threads; log $S/t5r/run.txt, metrics
+  $S/t5r/run/{vae,worldgan}/metrics.jsonl, grids $S/t5r/run/worldgan/samples/): Task 5's real run() with stage
+  vae (0.5 h) then worldgan (2.5 h + evaluation pauses; ~5 s/step on 1 thread at batch 16) on coloured Moving
+  MNIST, 64 px, small models. Check: finite losses, critic gaps, wm_latent_mse vs copy_latent_mse per horizon
+  step, image_fid_256 trend (ResNet-18 features), rollout grids. Then evidence + report (Task 5 expected result).
 
 ## Noted, not acted on
 - data/images.py load_array_images caches `<stem>_u8.npy` by file name only (local and Drive caches): a dataset
@@ -164,9 +173,9 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   compare the source's shape or mtime.
 
 ## Next steps
-1. When results land, fill the "running" items in postmortem.md: V8 (f8 up-sampler; Task 3 crops), L_lat
-   (Task 5's latent-critic schedule), S_sub vs S_res. (Done: pan proxy, L_hold vs L_def, V_crop32, seams A/B,
-   Task 1 C_ctrl vs C_trans.)
+1. When results land, fill the "running" items in postmortem.md: L_lat (Task 5's latent-critic schedule,
+   ~20:30 UTC) and the Task 5 rehearsal (~20:30 UTC). (Done: pan proxy, L_hold vs L_def, V_crop32, seams A/B,
+   Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res.)
 2. Optional benches (CPU-cheap first): SR with a 1x1 conv before the last pixel shuffle (sr_bench; -24% SR
    FLOPs, quality unknown).
 3. Full pytest before the final commit.

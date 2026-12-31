@@ -381,6 +381,9 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
      not apparent in test reconstructions at 4x zoom.
    - An untested alternative at the old cost: ICNR initialisation of the sub-pixel weights (Aitken et al.). It
      would not change the shortcut, which has no weights.
+   - Not changed: the SR's up-sampler. The same A/B on the SR bench (16 -> 64 px, one run each) is a tie at step
+     1000 (PSNR 18.29 vs 18.24 dB, LPIPS 0.226 vs 0.227), but the resize SR draws row seams at its 2 and 4 px
+     cells (1.32 and 1.26; sub-pixel 0.97 and 0.90; real frames 1.00), so the SR keeps sub-pixel up-sampling.
 
 5. *The first frames of every generated video came from outputs that training never reached* (established;
    small measured effect). Training rollouts start from 4 real frames, so the losses reach outputs 3..6 only;

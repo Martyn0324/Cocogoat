@@ -153,6 +153,26 @@ gamma rests on the Colab divergence (Task 3 image critic) plus these critic-heal
   after this evaluation to free a core. Same pattern as Colab: small PSNR gain, LPIPS roughly halved (L1 + LPIPS
   loss trades PSNR for perceptual similarity).
 
+## SR up-sampler A/B (bench/sr_bench.py --up subpixel / resize; 16 -> 64 px; 2026-12-31)
+Same settings and training stream (the bench reseeds after building the net; equal FLOPs per step by
+construction, tested). Parameters: sub-pixel 1.09M, resize 0.81M. Seam ratios (columns/rows) at the SR's 2 and
+4 px cells; real test frames 1.00/1.00 and 1.00/1.00, bicubic 1.05/1.07 and 1.09/1.03.
+
+| arm (step) | PSNR (bicubic 18.06) | LPIPS (bicubic 0.442) | seams 2 px | seams 4 px |
+|---|---|---|---|---|
+| S_sub (500) | 18.06 | 0.240 | 0.65/0.97 | 0.68/0.86 |
+| S_res (500) | 18.18 | 0.242 | 0.73/1.35 | 0.73/1.30 |
+| S_sub (1000) | 18.24 | 0.227 | 0.69/0.97 | 0.74/0.90 |
+| S_res (1000) | 18.29 | 0.226 | 0.78/1.32 | 0.77/1.26 |
+| S_sub (1500) | 18.28 | 0.220 | 0.70/0.97 | 0.72/0.91 |
+| S_sub (2000) | 18.26 | 0.218 | 0.69/0.98 | 0.74/0.94 |
+
+- A tie on PSNR and LPIPS at equal steps (one run each), but the resize SR draws row seams at its 2 and 4 px
+  cells (1.32/1.26 at step 1000, steady since step 500), which the sub-pixel SR does not. Both smooth across
+  column edges (0.69-0.78). Cause of the resize arm's row seams not investigated.
+- S_res stopped at step 1000: a worker restart killed it and the bench has no resume. Not rerun, as a tie plus a
+  seam pattern the other arm lacks gives no reason to switch. Decision: the SR keeps sub-pixel up-sampling.
+
 ## Task 2 proxy post-hoc (bench/wm_posthoc.py; 256 test sequences, same target frames per context)
 - P2048 (2.45M params, 2048 train sequences): t+1 latent MSE at context 42: absolute positions (Colab) 0.525 vs
   trained 15-frame window 0.490 (+7.2%); context 64: 0.509 vs 0.473 (+7.5%); context 16: 0.484 vs 0.476; copy
