@@ -951,6 +951,37 @@ def test_task5_sliding_rollout_keeps_each_frames_noise_like_the_cached_training_
     assert max(starts) > 0 and len(seen) == 4 + 10 - 1
 
 
+def test_sr_resize_up_sampling_costs_the_same_flops_and_has_no_sub_pixel_pattern():
+    from torch.utils.flop_counter import FlopCounterMode
+
+    from cocogoat.models.sr import SRConfig, SRNet
+
+    small = dict(channels=16, blocks=1, hr_channels=8, hr_blocks=1)
+    torch.manual_seed(0)
+    lr = torch.rand(2, 3, 8, 8) * 2 - 1
+    flops, params = {}, {}
+    for up in ("subpixel", "resize"):
+        net = SRNet(SRConfig(**small, up=up))
+        bic = torch.nn.functional.interpolate(lr, scale_factor=4, mode="bicubic", align_corners=False)
+        assert torch.allclose(net(lr), bic)  # zero-initialised output: starts as bicubic in both modes
+        with FlopCounterMode(display=False) as fc:
+            net(lr)
+        flops[up] = fc.get_total_flops()
+        params[up] = sum(p.numel() for m in net.ups for p in m.parameters())
+    assert flops["resize"] == flops["subpixel"]
+    assert params["resize"] < params["subpixel"] / 3  # a quarter of the up-sampling weights (plus biases)
+    torch.manual_seed(0)
+    net = SRNet(SRConfig(**small, up="resize"))
+    h = torch.ones(1, 16, 6, 6) * torch.randn(1, 16, 1, 1)  # spatially constant features
+    inner = (slice(None), slice(None), slice(2, -2), slice(2, -2))  # away from the zero-padded borders
+    y = torch.nn.functional.interpolate(h, scale_factor=2, mode="nearest")
+    assert net.ups[0](y)[inner].std(dim=(2, 3)).max() < 1e-5  # constant in, constant out
+    sub = SRNet(SRConfig(**small))
+    z = torch.nn.functional.pixel_shuffle(sub.ups[0](h), 2)
+    assert z[inner].std(dim=(2, 3)).max() > 1e-2  # sub-pixel weights: a 2x2-periodic output
+    assert SRConfig().up == "subpixel"  # SR configs saved before the option existed load unchanged
+
+
 def test_sr_paired_crops_align_low_res_with_high_res():
     """SR training on mapped inputs (Task 5: the VAE round trip of each frame) crops the high-res frame and the
     matching low-res image together: offsets on the scale grid, so the low-res crop covers the same pixels."""

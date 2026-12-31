@@ -87,6 +87,14 @@ running in the priority order of $S/cpu_prio.txt; one-off python processes take 
   (128) and say so in the report (Task 5 review, "Image quality" item 2); if not, say that.
 Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 1000, t5ctx (4 runs).
 
+- t4/S_sub and t4/S_res (sr_bench, 2000 steps, eval every 500, --up subpixel / resize; same training stream:
+  the bench reseeds after building the net). Lowest priority in cpu_prio.txt, started 11:15 UTC (paused until a
+  slot frees). No resume support: after a worker restart, start them again from scratch (same command; see
+  `$S/t4/S_*/args.json`). Compare psnr/lpips and sr_c2/sr_c4 (seam ratios; real ~1.0, bicubic ~1.06-1.09) at
+  equal steps; the FLOPs per step are equal by construction (tested). If resize wins: set `SRConfig(up="resize")`
+  for Task 5's SR stage (fresh in task5_v2), never as the SRConfig default (Task 4's trained SR loads by its
+  saved config, which predates the field).
+
 ## Noted, not acted on
 - data/images.py load_array_images caches `<stem>_u8.npy` by file name only (local and Drive caches): a dataset
   replaced under the same name would be served stale. Not linked to any observed failure; a cheap guard would

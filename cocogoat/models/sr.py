@@ -27,6 +27,11 @@ class SRConfig:
     kernel: int = 7
     hr_channels: int = 64
     hr_blocks: int = 2
+    # x2 stages: "subpixel" (3x3 conv to 4x the channels + pixel shuffle) or "resize" (nearest x2 + 3x3 conv):
+    # the same FLOPs and a quarter of the weights, and no per-position weights within each 2x2 output block
+    # (the structure behind the VAE's latent-cell seams; postmortem, Task 5 root cause 4). Default "subpixel":
+    # SR checkpoints saved before this field existed were trained with it.
+    up: str = "subpixel"
 
 
 class SRNet(nn.Module):
@@ -40,10 +45,11 @@ class SRNet(nn.Module):
         self.body_out = nn.Conv2d(c, c, 3, padding=1)
         nn.init.xavier_uniform_(self.body_out.weight, gain=0.2)
         nn.init.zeros_(self.body_out.bias)
+        assert cfg.up in ("subpixel", "resize"), f"unknown up-sampler {cfg.up!r}"
         ups, refine = [], []
         cin = c
         for _ in range({2: 1, 4: 2}[cfg.scale]):
-            conv = nn.Conv2d(cin, hc * 4, 3, padding=1)
+            conv = nn.Conv2d(cin, hc * 4 if cfg.up == "subpixel" else hc, 3, padding=1)
             nn.init.xavier_uniform_(conv.weight)
             nn.init.zeros_(conv.bias)
             ups.append(conv)
@@ -61,7 +67,10 @@ class SRNet(nn.Module):
             b = blk(b)
         h = h + self.body_out(b)
         for up, ref in zip(self.ups, self.refine):
-            h = lrelu(F.pixel_shuffle(up(h), 2))
+            if self.cfg.up == "resize":
+                h = lrelu(up(F.interpolate(h, scale_factor=2, mode="nearest")))
+            else:
+                h = lrelu(F.pixel_shuffle(up(h), 2))
             for blk in ref:
                 h = blk(h)
         return base + self.out(lrelu(h))
