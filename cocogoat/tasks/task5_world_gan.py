@@ -165,9 +165,6 @@ class Task5Config:
     amp: bool = True
     grad_checkpoint: bool = True           # recompute world-model / decoder activations in backward (memory)
     precompute_latents: bool = True        # encode the training frames (and mirror images) once, not every step
-    vae_chunk: int = 64                    # frames per VAE call without gradients: the encoder and decoder each peak
-    #                                        at ~115 MiB per 256 px frame (CPU, bf16), so evaluating 256 clips x 12
-    #                                        frames in one call would need ~340 GiB
     # ---- SR (Task 4 trainer on Inter4K HR frames) ----
     sr: SRConfig = field(default_factory=SRConfig)
     sr_hours: float = 2.0
@@ -333,8 +330,7 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             # instead of uint8 frames (950 x 72 frames at 256 px: 13.4 GB of frames, 4.5 GB of fp16 latents).
             t0 = time.time()
             with autocast(device, cfg.amp):
-                bank = LatentClipBank(_Rows(low, train_idx), seg[train_mask], vae.encode_normalized, device,
-                                      chunk=cfg.vae_chunk)
+                bank = LatentClipBank(_Rows(low, train_idx), seg[train_mask], vae.encode_normalized, device)
             rd.print(f"encoded {len(bank)} training frames (+ mirror images) in {time.time() - t0:.0f} s: "
                      f"{bank.nbytes() / 2**30:.2f} GB of latents")
         else:
@@ -383,21 +379,21 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             set_rng_state(st["rng"])
             rd.print(f"resumed world-GAN at step {step}")
 
+        # Without gradients, encode_normalized / decode_normalized split their frames into passes by pixel count
+        # (vae.BULK_PIXELS: 32 frames per pass at 256 px), so these calls may take any number of frames.
         def encode(clips):  # (B,T,3,H,W) -> (B,T,C,h,w) normalised latents (posterior means)
             b, t = clips.shape[:2]
-            x, k = clips.flatten(0, 1), cfg.vae_chunk
             with torch.no_grad(), autocast(device, cfg.amp):
-                z = torch.cat([vae.encode_normalized(x[i:i + k]).float() for i in range(0, len(x), k)])
-            return z.view(b, t, lc, ls, ls)
+                z = vae.encode_normalized(clips.flatten(0, 1))
+            return z.float().view(b, t, lc, ls, ls)
 
-        def decode(z):  # training decodes: one call (the generated frames need gradients)
+        def decode(z):  # training decodes: one pass (the generated frames need gradients)
             return vae.decode_normalized(z)
 
         @torch.no_grad()
-        def decode_nograd(z):  # evaluation and samples: in chunks of vae_chunk frames, in [-1, 1]
-            k = cfg.vae_chunk
+        def decode_nograd(z):  # evaluation and samples: frames in [-1, 1], fp32
             with autocast(device, cfg.amp):
-                return torch.cat([vae.decode_normalized(z[i:i + k]).float().clamp(-1, 1) for i in range(0, len(z), k)])
+                return vae.decode_normalized(z).float().clamp(-1, 1)
 
         def clip_cond(starts_seg: torch.Tensor, perturbed: bool = True):
             c = emb_t[starts_seg]

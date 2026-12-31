@@ -4,9 +4,10 @@ The VAE caps every Task 5 frame, and its budget buys few steps (1.83 it/s, 1.27 
 steps in 1.5 h). This script shows where the step's compute goes: the VAE itself, the LPIPS-VGG loss, the EQ term,
 the generator's adversarial pass, and the critic's step (with and without its lazy R1/R2 pass).
 
-FLOPs (torch.utils.flop_counter formulas) count matmuls and convolutions, forward and backward, and do not depend on the
-hardware. They leave out normalisations and activations, which cost memory bandwidth on a GPU, so GPU time shares
-can differ from both columns. CPU times are medians of a few repeats on one thread.
+FLOPs (torch.utils.flop_counter formulas, with convolution backward corrected for groups) count matmuls and
+convolutions, forward and backward, and do not depend on the hardware. They leave out normalisations and
+activations, which cost memory bandwidth on a GPU, so GPU time shares can differ from both columns. CPU times are
+medians of a few repeats on one thread.
 
     PYTHONPATH=. python postmortem/bench/vae_cost.py [--batch 2] [--repeats 3]
 """
@@ -19,7 +20,7 @@ import time
 import torch
 import torch.nn.functional as F
 from torch.utils._python_dispatch import TorchDispatchMode
-from torch.utils.flop_counter import flop_registry
+from torch.utils.flop_counter import conv_flop_count, flop_registry
 
 from cocogoat.losses.perceptual import PerceptualLoss
 from cocogoat.models.gan2d import Discriminator
@@ -30,9 +31,18 @@ from cocogoat.tasks.task1_gan64 import PixelCritic
 from cocogoat.train.adversarial import AdversarialTrainer, CriticSlot, make_adam
 
 
+def conv_backward_flops(grad_out, x, w, _bias, _stride, _padding, _dilation, transposed, _output_padding, _groups,
+                        output_mask) -> int:
+    """Each requested gradient (input, weight) of a convolution costs the forward pass's multiply-adds. torch's own
+    formula (torch 2.16, flop_counter.conv_backward_flop) leaves `groups` out of the weight gradient, so it counts a
+    depthwise convolution's weight gradient C times over (C = channels); the VAE and critics are full of them."""
+    fwd = conv_flop_count(list(x.shape), list(w.shape), list(grad_out.shape), transposed)
+    return fwd * (int(output_mask[0]) + int(output_mask[1]))
+
+
 class FlopCount(TorchDispatchMode):
-    """Matmul/conv FLOPs of everything run inside it, with torch's own per-op formulas. FlopCounterMode itself
-    tracks modules with backward hooks, which fail inside the critic's R1/R2 pass (autograd.grad)."""
+    """Matmul/conv FLOPs of everything run inside it: torch's per-op formulas, except convolution backward (above).
+    FlopCounterMode itself tracks modules with backward hooks, which fail inside the critic's R1/R2 autograd.grad."""
 
     def __init__(self):
         super().__init__()
@@ -41,9 +51,12 @@ class FlopCount(TorchDispatchMode):
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
         kwargs = kwargs or {}
         out = func(*args, **kwargs)
-        formula = flop_registry.get(func._overloadpacket)
-        if formula is not None:
-            self.total += formula(*args, **kwargs, out_val=out)
+        if func._overloadpacket is torch.ops.aten.convolution_backward:
+            self.total += conv_backward_flops(*args[:11])
+        else:
+            formula = flop_registry.get(func._overloadpacket)
+            if formula is not None:
+                self.total += formula(*args, **kwargs, out_val=out)
         return out
 
 

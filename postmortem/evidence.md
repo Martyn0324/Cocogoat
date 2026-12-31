@@ -163,16 +163,19 @@ gamma rests on the Colab divergence (Task 3 image critic) plus these critic-heal
   worth -2.1% on the first 3 frames on both seeds (seed-to-seed spread 0.3%), at no extra compute (the context
   pass computes those outputs anyway).
 
-## Task 5 evaluation memory (2026-12-31; never reached on Colab, which crashed at the first training batch)
-- Peak RSS rise (bench/vae_peak.py) of Task 5's VAE (channels 64-128-256-256, blocks 1-2-2-2) under no_grad +
-  bf16 autocast on CPU: encoder 113 MiB per 256 px frame (n = 8 and 16 agree), decoder 120 MiB per frame (n = 16).
-- train_worldgan.evaluate() encoded all held-out clips in one call: n_hold = min(eval_clips 256, 3072 // 12) =
-  256 clips x 12 frames = 3072 frames -> ~340 GiB; it decoded 256 frames per call (xp, xg) -> ~30 GiB, and 250
-  per call in the image-FID loop. The GPU's peak per frame may differ from this CPU measurement (another
-  allocator; autocast keeps the same ops in fp32 on both), but at this rate the 3072-frame call needs ~3.6x the
-  GPU's 95 GB. Fix: vae_chunk = 64 frames per call without gradients (~7 GiB at this rate).
-- Test: the smoke run with vae_chunk = 2 records every VAE call of the world-GAN stage; old code: 37 calls,
-  max 36 frames (fails); fixed code: passes.
+## Task 5 evaluation memory (2026-12-31): CORRECTED, not a failure
+- Peak RSS rise (bench/vae_peak.py) of one pass of Task 5's VAE (channels 64-128-256-256, blocks 1-2-2-2) under
+  no_grad + bf16 autocast on CPU: encoder 113 MiB per 256 px frame (n = 8 and 16 agree), decoder 120 MiB per
+  frame (n = 16).
+- train_worldgan.evaluate() encodes all held-out clips in one call (256 clips x 12 frames = 3072 frames). The
+  first version of this note (and commit db21100) multiplied that by the per-frame peak (~340 GiB) and called it
+  an out-of-memory. Wrong: without gradients, VAE.encode_normalized / decode_normalized split each call into
+  passes of BULK_PIXELS / (H x W) = 32 frames at 256 px (939f629, November; test_bulk_vae_passes_are_sized_by_pixels),
+  so the peak is one pass: 32 x 113 MiB = ~3.6 GiB. The db21100 test recorded call sizes, not pass sizes, so it
+  "failed on the old code" without showing any memory problem.
+- Now: vae_chunk removed; the smoke test records the passes (VAE.encode / VAE.decode without gradients) with
+  BULK_PIXELS shrunk to 2 frames per pass: passes; with the evaluation's encode mutated to one pass: fails
+  (12 frames).
 - Same place: the image-FID loop ran Inception on generated images inside autocast (bf16 on GPU) while the real
   frames' features were computed in fp32. Now both fp32 (Tasks 1, 3, 4 already did this: ImageEvaluator calls
   the feature function outside the sampler's autocast).
@@ -219,12 +222,16 @@ gamma rests on the Colab divergence (Task 3 image critic) plus these critic-heal
   (25.7%); output conv 3.6 (1.3%). The last x2 stage is 54% of the SR; the 12 low-resolution blocks are 29%.
 
 ## VAE training-step cost at 256 px (bench/vae_cost.py, Task 5's VAE stage config, batch 2, 1 CPU thread)
-Matmul/conv FLOPs per image (forward + backward; torch's flop formulas), weighted by how often each part runs:
-- before the critic starts: 814.5 GFLOP. VAE fwd+bwd 631.9 (77.6%), LPIPS-VGG(x_rec, x) 120.3 (14.8%), EQ term
-  124.5 x 0.5 (7.6%). CPU time 8.09 s per image: 75.9% / 16.9% / 7.2%.
-- critic on: 894.9 GFLOP. VAE 70.6%, LPIPS 13.4%, EQ 7.0%, G adversarial pass 11.1 GFLOP (1.2%), critic step
-  63.6 GFLOP x 0.75 (5.3%), critic step with R1/R2 86.2 GFLOP x 0.25 (2.4%). CPU time 9.24 s: the critic parts
-  12.5%.
-- Colab rates (Task 5 log): 1.83 it/s before the critic, 1.27 it/s after, at batch 32: 26.1 TFLOP per step x
-  1.83 = ~48 TFLOP/s of convolution math before; the critic adds ~10% of the FLOPs but ~44% of the time.
-
+Matmul/conv FLOPs per image (forward + backward), weighted by how often each part runs. Convolution backward is
+counted as one forward per requested gradient: torch 2.16's formula (flop_counter.conv_backward_flop) leaves
+`groups` out of the weight gradient, so it counts a depthwise convolution's weight gradient C times over. Checked
+on a 7x7 conv, 64 channels: depthwise and dense both give backward = 2.0x forward with the fix. A first run with
+torch's formula gave 814.5 / 894.9 GFLOP and VAE shares of 77.6% / 70.6% (wrong).
+- before the critic starts: 386.1 GFLOP. VAE fwd+bwd 233.8 (60.5%), LPIPS-VGG(x_rec, x) 120.3 (31.2%), EQ term
+  64.1 x 0.5 (8.3%). CPU time 8.44 s per image: 76.6% / 16.3% / 7.0%.
+- critic on: 425.0 GFLOP. VAE 55.0%, LPIPS 28.3%, EQ 7.5%, G adversarial pass 11.1 GFLOP (2.6%), critic step
+  22.1 GFLOP x 0.75 (3.9%), critic step with R1/R2 44.6 GFLOP x 0.25 (2.6%). CPU time 9.62 s: VAE 67.3%, the
+  critic parts 12.2%.
+- Colab rates (Task 5 log): 1.83 it/s before the critic, 1.27 it/s after, at batch 32: 12.4 TFLOP per step x
+  1.83 = ~23 TFLOP/s of matmul/conv work before; 13.6 TFLOP x 1.27 = ~17 TFLOP/s after. The critic adds ~10% of
+  the FLOPs but ~44% of the time.

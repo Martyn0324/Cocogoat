@@ -26,11 +26,12 @@ versions before using an API. Never commit Drive IDs, personal paths or dataset 
 (Task 2, Task 5), `LatentClipBank` (`Task5Config.precompute_latents`), Task 5 smoke test; dd3b977 Task 5 review,
 Task 2 position table, notebooks, README, wm_pan_bench resume; acc0421 activation memory with the KV cache
 (bench/t5_mem.py: 0.43 GiB per clip with checkpointing, 1.68 without); 8a2ffa7 weak points, variable-context
-bench (negative); db21100 `Task5Config.vae_chunk` (evaluation VAE calls in chunks: the 3072-frame call would need
-~340 GiB); run-plan folder rules; SR stage reads its frames through a lazy `_Rows` view (no 25 GiB host copy);
+bench (negative); db21100 `Task5Config.vae_chunk` (WRONG premise, corrected and removed later: the VAE already splits no-grad
+calls into 32-frame passes since 939f629; only db21100's fp32-features fix stands); run-plan folder rules; SR stage reads its frames through a lazy `_Rows` view (no 25 GiB host copy);
 notebooks 01/03/05 default to new run folders (task1_v3, task3_v2, task5_v2); 9c835fd `Task2Config.vae_crop`
-(crop training, default off) + `bench/vae_cost.py` (256 px VAE step: VAE 71% of FLOPs, LPIPS 13%, EQ 7%,
-critic 9%). Full suite after 9c835fd: 65 passed (119 s, 2 threads).
+(crop training, default off) + `bench/vae_cost.py` (256 px VAE step, corrected count: 425 GFLOP per image,
+VAE 55%, LPIPS 28%, EQ 8%, critic 9%; torch's conv-backward FLOP formula ignores groups, see evidence.md).
+Full suite after 9c835fd: 65 passed (119 s, 2 threads).
 
 ## Running jobs ($S = /tmp/claude-0/s/896917236125/scratchpad; the scratchpad survived one worker restart)
 After a worker restart (all background jobs die), run `cd $S && setsid nohup ./relaunch.sh > relaunch.log 2>&1

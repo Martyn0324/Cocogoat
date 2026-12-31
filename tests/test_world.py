@@ -666,20 +666,22 @@ def test_task5_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
     """Offline Task 5 on tiny synthetic clips: data -> VAE -> world GAN (pre-encoded latents, KV-cached rollouts,
     context loss) -> SR -> final evaluation with videos.
 
-    Also: no VAE call of the world-GAN stage takes more than vae_chunk frames. Its evaluation used to encode 256
-    held-out clips x 12 frames in one call (~340 GiB at 256 px: the encoder peaks at ~115 MiB per frame), which
-    tiny smoke data cannot show by itself, so the run uses vae_chunk = 2."""
+    Also: every VAE pass without gradients in the world-GAN stage (latent bank, evaluation, sample grids) goes
+    through the pixel-count split of encode_normalized / decode_normalized (test_bulk_vae_passes_are_sized_by_pixels),
+    here shrunk to 2 frames per pass. Its evaluation encodes 256 held-out clips x 12 frames: one pass of 3072
+    frames at 256 px would need ~340 GiB; split into passes of 32 frames it peaks at ~3.6 GiB."""
     import json
 
+    import cocogoat.models.vae as vae_mod
     import cocogoat.tasks.task5_world_gan as t5
     from cocogoat.data.inter4k import make_fake_clips
     from cocogoat.models.vae import VAE
 
     monkeypatch.setattr(t5, "LOCAL_CACHE", tmp_path / "cache")  # the decoded-clip cache is keyed by clip count
     seen = {"on": False, "max": 0, "calls": 0}
-    for name in ("encode_normalized", "decode_normalized"):
+    for name in ("encode", "decode"):  # the passes themselves, below encode_normalized / decode_normalized
         def wrapped(self, x, *a, _orig=getattr(VAE, name), **k):
-            if seen["on"]:
+            if seen["on"] and not torch.is_grad_enabled():
                 seen["max"], seen["calls"] = max(seen["max"], x.shape[0]), seen["calls"] + 1
             return _orig(self, x, *a, **k)
         monkeypatch.setattr(VAE, name, wrapped)
@@ -688,15 +690,16 @@ def test_task5_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
     def watched(*a, **k):
         seen["on"] = True
         try:
-            return train_worldgan(*a, **k)
+            with monkeypatch.context() as m:
+                m.setattr(vae_mod, "BULK_PIXELS", 2 * 64 * 64)  # 2 frames per pass at the smoke run's 64 px
+                return train_worldgan(*a, **k)
         finally:
             seen["on"] = False
 
     monkeypatch.setattr(t5, "train_worldgan", watched)
     make_fake_clips(tmp_path / "clips", n=4, frames=60, size=(160, 96))
     run = tmp_path / "run"
-    t5.main(["--smoke", "--local_clips", str(tmp_path / "clips"), "--run_dir", str(run), "--device", "cpu",
-             "--override", json.dumps({"vae_chunk": 2})])
+    t5.main(["--smoke", "--local_clips", str(tmp_path / "clips"), "--run_dir", str(run), "--device", "cpu"])
     assert seen["calls"] > 0 and seen["max"] <= 2, seen
     rows = [json.loads(line) for line in (run / "worldgan" / "metrics.jsonl").read_text().splitlines()]
     train = [r for r in rows if r.get("kind") == "train"]

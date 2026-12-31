@@ -248,13 +248,17 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
    the first 3 frames, +2.7% over the generated video, +13.6% in the evaluation protocol), so it is not
    proposed. The critics still judge only outputs 3..6 (see the weak points in the review below).
 
-6. *The first periodic evaluation would have run out of memory too* (established by measurement; the Colab run
-   never got that far). It encoded its 256 held-out clips x 12 frames in one call, and the VAE's encoder and
-   decoder each peak at ~115 MiB per 256 px frame (measured on CPU, bf16, no gradients): at that rate ~340 GiB
-   for that call, 3.6x the GPU's memory, and ~30 GiB for its 256-frame decodes. Fixed: calls without gradients go in chunks of `vae_chunk = 64` frames (~7 GiB);
-   the smoke test checks every VAE call of the stage (it fails on the old code with a 36-frame call). Also fixed
-   there: the generated images' Inception features were computed under bf16 autocast while the real frames'
-   were fp32; both are fp32 now, as in the other tasks.
+6. *Correction: the periodic evaluation would NOT have run out of memory.* An earlier version of this report
+   (commit db21100) said it would: it encodes its 256 held-out clips x 12 frames in one call, and one pass of
+   the 256 px VAE takes ~115 MiB per frame (measured, CPU, bf16, no gradients), so a 3072-frame pass would need
+   ~340 GiB. But no such pass happens. Since 939f629 (November), `encode_normalized` and `decode_normalized`
+   split every call made without gradients into passes of 32 frames at 256 px (`vae.BULK_PIXELS`), so that
+   call peaks at ~3.6 GiB. The db21100 test only recorded the frame counts of the calls, not of the passes
+   inside them. The redundant chunking (`vae_chunk`) is removed again. The smoke test now records the passes
+   themselves, with the split shrunk to 2 frames, and fails if evaluation encodes in one pass (checked: 12
+   frames). One part of db21100 stands: the generated images' Inception features were computed under bf16
+   autocast while the real frames' were fp32; both are fp32 now, as in the other tasks (a small bias, not a
+   failure).
 7. *The SR stage copied all its training frames into host memory first* (a risk, not a measured failure). It took
    `hr[hr_train]`: 8,550 frames at 1024 px, 25 GiB of host RAM, before moving them to the GPU in chunks. Whether
    that fits depends on the Colab runtime's RAM, which this report does not know. Fixed: a lazy row view, so the
@@ -327,17 +331,19 @@ look better than the VAE's reconstructions: rFID 51 at 256 px, blur, and seams a
 7.5k steps (1.5 h); Task 3's needed 39.5k to lose its seams.
 1. Longer VAE budget (run plan step 3). Seams: `VAEConfig.up = "resize"` if its A/B confirms it (running).
 2. Train the VAE on 128 px random crops of the 256 px frames: ~4x cheaper steps, so ~4x more steps per hour.
-   *Measured* (`bench/vae_cost.py`, per 256 px image and step, critic on): 895 GFLOPs, of which the VAE's own
-   forward and backward is 71%, LPIPS-VGG 13%, the EQ term 7% and the critic 9%. So the VAE's convolutions are
-   the cost, and every part scales with the pixel count. The encoder and decoder are ConvNeXt blocks with
+   *Measured* (`bench/vae_cost.py`, per 256 px image and step, critic on): 425 GFLOPs, of which the VAE's own
+   forward and backward is 55%, LPIPS-VGG 28%, the EQ term 8% and the critic 9%; on CPU the VAE takes 67% of the
+   time (its depthwise convolutions and norms do little arithmetic per byte). Every part scales with the pixel
+   count. (A first version said 895 GFLOPs and 71%: torch's FLOP formula for convolution backward leaves out
+   `groups`, so it counted each depthwise weight gradient C times over; the bench now counts it correctly.) The encoder and decoder are ConvNeXt blocks with
    per-pixel LayerNorm, so nothing but the one attention block at the lowest resolution depends on the image
    size (it would see 16x16 instead of 32x32 tokens: the mismatch to check). *Built and tested*:
    `Task2Config.vae_crop` (default 0 = whole frames; the critic is built at the crop size; evaluation, samples
    and latent statistics use whole frames). The A/B at equal compute is running (32 px crops of the 64 px bench
    images with 4x the steps, against V0).
    Also *measured*, unexplained: on Colab the critic's start lowered the rate from 1.83 to 1.27 it/s (+44% time
-   per step) while adding ~10% of the FLOPs, so the critic step runs far below the GPU's efficiency for the
-   VAE's convolutions. Candidates (not checked): the double-backward-safe attention in the critic (no fused
+   per step) while adding ~10% of the FLOPs, so the critic step runs well below the rest of the step's
+   efficiency (itself low: ~23 TFLOP/s of matmul/conv work before the critic). Candidates (not checked): the double-backward-safe attention in the critic (no fused
    kernel), DiffAugment's memory-bound ops, the R1/R2 pass. A `torch.profiler` trace of a few steps on Colab
    would tell.
 3. *Proposal:* train the SR on decoded frames (input: decode(encode(real 256 px frame)), target: the real
