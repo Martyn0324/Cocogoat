@@ -30,17 +30,19 @@ the CPU benches that produced the new measurements are in `bench/`.
 
 1. **Task 2, Shelter.** In Drive, rename `runs/task2/shelter/wm` to `wm_run1`. Run notebook 02 (cell 7). The VAE
    stage is skipped (already done) and the world model trains from scratch with the fixes. Settings cell:
-   `WM_OVERRIDE = '{"wm": {"dropout": 0.1}}'`. Read `wm/report_best_val.md` (checkpoint chosen on validation, scored on test).
-2. **Task 3.** New `RUN_DIR` (the VAE changes the latent space, so the GAN must be retrained with it). Give the VAE
-   stage the longest budget you can afford (it was still improving after 2 h), then the GAN with the held gamma
-   (default now). Keep the VAE's adversarial weight at 0.1.
-3. **Task 5.** New `RUN_DIR`: a finished VAE stage is never extended (raising VAE_HOURS on the old folder would
-   reuse the 1.5 h VAE), and the world GAN must train on the new VAE's latents. Set VAE_HOURS well above 1.5 (it
-   reached 7.5k steps; Task 3's VAE needed 39.5k to lose its seams and stop improving fast), then GAN_HOURS and
-   SR_HOURS as before. The new folder repeats the data stage (~15-25 min of download and decoding).
-4. **Task 1.** New `RUN_DIR` (e.g. `runs/task1_v3`: on `task1_v2` the finished run would be skipped, or with a
-   larger budget continue from the collapsed weights), same settings. The run now logs the critic's logit level
-   and pair spread (`logit_mean`, `pair_std`). If it collapses again, a drifting level points at precision
+   `WM_OVERRIDE = '{"wm": {"dropout": 0.1}}'`. Read `wm/report_best_val.md` (checkpoint chosen on validation,
+   scored on test).
+2. **Task 3.** New `RUN_DIR` (default now `runs/task3_v2`; the VAE changes the latent space, so the GAN must be
+   retrained with it). Give the VAE stage the longest budget you can afford (it was still improving after 2 h),
+   then the GAN with the held gamma (default now). Keep the VAE's adversarial weight at 0.1.
+3. **Task 5.** New `RUN_DIR` (the notebook's default is now `runs/task5_v2`): a finished VAE stage is never
+   extended (raising VAE_HOURS on the old folder would reuse the 1.5 h VAE), and the world GAN must train on the
+   new VAE's latents. Set VAE_HOURS well above 1.5 (it reached 7.5k steps; Task 3's VAE needed 39.5k to lose its
+   seams and stop improving fast), then GAN_HOURS and SR_HOURS as before. The new folder repeats the data stage
+   (~15-25 min of download and decoding).
+4. **Task 1.** New `RUN_DIR` (default now `runs/task1_v3`: on `task1_v2` the finished run would be skipped, or
+   with a larger budget continue from the collapsed weights), same settings. The run now logs the critic's logit
+   level and pair spread (`logit_mean`, `pair_std`). If it collapses again, a drifting level points at precision
    (candidate 1); a stable level with a growing spread points at candidates 2-3.
 5. **Task 4.** Only if more base budget is available: the base stage was still improving. Raise BASE_HOURS on the
    same `RUN_DIR` to continue it (the SR stage is kept and the final evaluation re-runs). The schedules stretch to
@@ -74,7 +76,8 @@ without transitional conditioning is running (`bench/gan_bench.py --transition`)
    the logit level and the pair spread. The Colab logs did not record the level, so its role is unknown.
 2. *A blind spot for within-class collapse.* The critic's only batch-level diversity signal is the minibatch
    standard deviation over groups of 4 images, and groups are formed by stride from batches of random classes.
-   With 100 classes, a group almost never holds two images of the same class, so the signal measures variety
+   With 100 classes drawn independently, a group holds two images of one class only ~6% of the time (1 - 0.99 x
+   0.98 x 0.97 if the classes were equally likely; more if they are uneven), so the signal measures variety
    between classes and cannot see a class collapsing to one image. The bench can group same-class images
    (`--mbstd_same_class`); this is a candidate fix, not yet shown to matter, because no bench has collapsed.
 3. *Collapse by conditioning* (Shahbazi et al., "Collapse by Conditioning: Training Class-conditional GANs with
