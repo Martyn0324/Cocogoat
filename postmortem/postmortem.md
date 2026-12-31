@@ -20,7 +20,7 @@ the CPU benches that produced the new measurements are in `bench/`.
 | Task | Colab result | Failure | Most likely root cause | Fix (status) | Expected with the fix |
 |---|---|---|---|---|---|
 | 1. GAN 64 px | Best FID 40.3 (50k) at 8.8k steps; final FID 169 | Within-class mode collapse after ~9k steps | Open: the critic's verdicts turned to noise (pair spread ~7 at zero gap) from ~8.5k steps; the precision and blind-spot mechanisms below are the candidates | fp32 critic head + level/spread logging (done); best checkpoint exported (done); see Task 1 | No collapse if the precision mechanism caused it; otherwise the new logs name the cause. The best checkpoint (FID ~40) is kept either way |
-| 2. VAE + world model | t+1 latent MSE 0.028-0.039, worse than copy-last-frame (0.020) | Predictions worse than not moving | Established: every evaluation prediction used an untrained temporal position. Also memorisation (19M params, 5,130 frames) | Window = trained positions only; validation-chosen checkpoint; dropout option (done, tested) | t+1 error without the position penalty (-3% to -7% on the proxy, least where the model memorises) and at the validation minimum (-9% vs the final model on the proxy); long rollouts gain from the window only once the model stops memorising; whether that beats copy on Shelter: strong-copy proxy running |
+| 2. VAE + world model | t+1 latent MSE 0.028-0.039, worse than copy-last-frame (0.020) | Predictions worse than not moving | Established: every evaluation prediction used an untrained temporal position. Also memorisation (19M params, 5,130 frames) | Window = trained positions only; validation-chosen checkpoint; dropout option (done, tested) | t+1 error without the position penalty (-3% to -7% on the proxy, least where the model memorises) and at the validation minimum (-9% vs the final model on the proxy); long rollouts gain from the window only once the model stops memorising. In a Shelter-like proxy (copy is strong, no memorisation) the same trained model beats copy by 32% at t+1 with the window and loses to it at the Colab positions |
 | 2.1 Long-term memory | No measurable difference | Comparison had no confidence intervals | Same memorisation as Task 2 (rotary time positions, so not the position bug) | Paired bootstrap CIs; validation-chosen checkpoints (done) | A meaningful A/B once the base model beats copy |
 | 3. Latent GAN | FID 64.8 vs reals, 27.2 vs decoded reals; stalled from 11.8k steps | Image critic diverged; decoder floor high | Established: image critic diverged once its R1/R2 weight decayed (gamma 2 -> 0.2). Likely: the VAE decoder (rFID 33) caps FID vs reals | gamma held (done, 0d0b7af); longer VAE budget | Training keeps improving after 12k steps; FID vs decoded reals below 27; FID vs reals limited by the VAE until its decoder improves |
 | 4. 1024 px GAN | FID_1024 11.4 (base 11.06, still falling) | Base still improving at the end; SR only +0.7 dB over bicubic | Established: base stage budget-limited. The SR's small PSNR gain is by design (L1 + LPIPS loss): LPIPS 0.304 -> 0.168 | More base hours (user's budget); no change to the gamma schedules | Lower FID along the observed curve (11.15 -> 11.06 over the last hour: slow gains) |
@@ -120,9 +120,30 @@ Shelter's entire copy error (2%). It holds at every training-set size, smaller w
 The long rollouts reverse for the memorising models (likely explanation: with absolute positions the model keeps
 all 42 real context frames in view for the whole rollout, while the 15-frame window soon holds only its own
 predictions, and a memorising model's predictions degrade fast). So the window fix is right for t+1, but for long
-rollouts it pays only once the model generalises; the memorisation fixes below come first. A second proxy where
-copying is a strong baseline, as on Shelter (slow sub-pixel camera pans over anime images; copy error 0.023),
-measures the penalty in that regime: running (`bench/wm_pan_bench.py`).
+rollouts it pays only once the model generalises; the memorisation fixes below come first.
+
+A second proxy puts copying in the strong-baseline role it has on Shelter (`bench/wm_pan_bench.py`, run A65).
+- Data: slow sub-pixel camera pans over anime images; train, validation and test use disjoint images.
+- Copy's t+1 error is 0.022, about 2% of the latent variance (Shelter: 0.0197).
+- Setup: 256 training shots of 20 frames (Shelter: 5,130 frames); 2.45M parameters; `max_frames` 65 as on Colab.
+- One trained model is scored two ways on the same 256 test shots: "window" (the fix) and "absolute positions"
+  (the Colab evaluation).
+
+| Test error (copy-last-frame in brackets) | Window (the fix) | Absolute positions (Colab) |
+|---|---|---|
+| t+1 after 24 frames (0.0220) | 0.0149 (-32%) | 0.0182 (-17%) |
+| t+1 after 42 frames (0.0223) | 0.0152 (-32%) | 0.0231 (+3.5%: worse than copy) |
+| 41-step rollout mean after 42 frames (0.734) | 0.557 (-24%) | 7.58 (diverges) |
+| the same, validation-chosen checkpoint (step 2500) | 0.523 (-29%) | |
+
+Over training, the window's t+1 error after 42 frames fell from 0.0198 (step 250) to 0.0150-0.0152 (steps
+2500-3000). At absolute positions it was lowest early (0.0204 at step 750), then rose to 0.0231 while the model
+improved. That is the Colab curve's shape: worse than copy early, never recovering. So, in the regime that
+Shelter is in, the position bug alone turns a model that beats copy by a third into one that loses to it. One
+difference: on Colab the long rollouts stayed near the mean (0.23-0.25 against copy's 0.27) instead of
+diverging, so how much the untrained positions hurt long rollouts depends on the model. This proxy does not
+memorise (the validation-chosen checkpoint is barely better than the final one). Shelter's 19M-parameter model
+does, which is why the dropout and the validation choice below come with the fix.
 
 Fix: the model is only given clip_len - 1 frames (training feeds clip[:, :-1]; max_frames = clip_len - 1);
 rollouts slide that window, and older frames reach the model through its EMA memory. Task 5 had the same issue in
@@ -396,7 +417,7 @@ frame-pass = O(L (N d^2 + N^2 d)); spatial attention is quadratic in N):
 | real latents per step | 2 B T encoder passes | none (latent bank, done) |
 | frame bank memory | n x 3 x 256^2 bytes (13.4 GB) | n x 2 x 16 x 32^2 x 2 bytes (4.5 GB) |
 | video of T frames | O(T W F): the cache cannot slide with learned absolute positions | O(T F) with rotary time positions + a window (`rope_time`, an existing option; proposal: needs retraining) |
-| inference per 1024 px frame (measured: 460.7 GFLOPs) | SR 62%, world model 28%, decode 10% | SR's last x2 stage is 54% of the SR; a 1x1 instead of 3x3 conv before its pixel shuffle would cut 24% of the SR (proposal: needs a quality check on sr_bench) |
+| inference per 1024 px frame (measured: 460.7 GFLOPs) | SR 62%, world model 28%, decode 10% | SR's last x2 stage is 54% of the SR; a 1x1 instead of 3x3 conv before its pixel shuffle would cut 24% of the SR (proposal, risky: each 2x2 output block would then come from one input pixel, the structure behind the VAE's periodic seams; nearest x2 + 3x3 conv costs the same as today's 3x3 + shuffle and has no such structure; both need sr_bench) |
 
 At ~0.46 TFLOPs per 1024 px frame, generation should take a fraction of a second per frame on a current GPU (an
 estimate, not measured), so it is practical; the training budget is what limits quality.

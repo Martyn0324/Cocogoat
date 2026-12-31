@@ -112,6 +112,11 @@ gamma rests on the Colab divergence (Task 3 image critic) plus these critic-heal
   0.918/1.184; real 1.00. Row seams, the same direction and size as task5/vae (0.947/1.339). The earlier bench
   VAE (2026-12-25, other data file) had column seams at step 1000 (1.45/0.94): the direction is not fixed by the
   architecture. Task 3's VAE (same architecture as Task 5's, 39.5k steps at 64 px) ends nearly clean (1.05/1.07).
+- t3/V_resize (args.json identical to V0's except `up=resize`, same seed), step 1000: PSNR 21.62, LPIPS 0.142,
+  FD 238 (V0 at step 1000: 20.43, 0.187, 463; FD floor 123.1); cell 4 seam_v/h 1.01/0.905, cell 2 0.976/0.889
+  (V0: 0.997/1.327 and 0.918/1.184). Rows slightly *below* 1: jumps across cell rows 10% smaller than
+  elsewhere, i.e. mild smoothing; nearest-neighbour shortcuts alone would give > 1, so this comes from the
+  learned layers. Step 2000 decides (V0 at 2000: 22.03, 0.126, 209; seams 1.141/1.308).
 - Task 5 VAE training log (Drive task5 vae/log.txt; 256 px, 9.78M params, D 4.03M): 7,500 logged steps in 1.5 h
   (1.83 it/s, 1.27 it/s once the adversarial term starts at step ~3,300) against 39.5k steps for Task 3's VAE.
   Train LPIPS 0.459 (500) -> 0.264 (2k) -> 0.213 (4k) -> 0.185 (6k) -> 0.164 (7.5k): still falling ~0.01 per 500
@@ -130,6 +135,19 @@ gamma rests on the Colab divergence (Task 3 image critic) plus these critic-heal
   0.95-0.98. 41-step rollouts from 42 frames: window 65 (Colab) t1 0.530 / mean 1.027 vs window 15 t1 0.496 /
   mean 0.963; copy mean 1.841. The position bug costs ~7% here; Moving MNIST's copy baseline is weak (0.96, vs
   ~2% of the latent variance on Shelter), so this proxy does not reproduce "worse than copy".
+
+## Task 2 strong-copy proxy (bench/wm_pan_bench.py, run pan/A65; 2026-12-31)
+- Args: n_train 256 shots x 20 frames, n_val 64, n_test 256, test_frames 84, speed 0.1-0.5 px/frame, dim 192,
+  depth 4, 2.45M params, dropout 0, clip_len 16, max_frames 65, xflip, ctx_noise 0.1, 3000 steps, batch 16,
+  seed 0. One trained model scored with the window (win = trained positions) and at absolute positions (abs).
+- Curve, t+1 test error after 42 frames (copy 0.0223), win / abs: step 250 0.0198 / 0.0208; 750 0.0178 / 0.0204;
+  1250 0.0162 / 0.0207; 1750 0.0155 / 0.0212; 2250 0.0153 / 0.0223; 2750 0.0150 / 0.0224; 3000 0.0152 / 0.0231.
+  Validation t+1 (win): 0.0180 (250) -> 0.0132 (2500, minimum) -> 0.0133 (3000); copy 0.0203.
+- result.json, final model: t+1 win c8 0.01367 (copy 0.02142), c15 0.01373 (0.02146), c24 0.01490 (0.02200),
+  c42 0.01516 (0.02231); abs c24 0.01821, c42 0.02308. 41-step rollouts from 42 frames (128 test shots):
+  win ro_t1 0.01499, mean 0.5572; abs ro_t1 0.02276, mean 7.584; copy ro_t1 0.02187, mean 0.7336.
+- Validation-chosen checkpoint (step 2500): win c42 0.01499, abs c42 0.02178; rollout (win) ro_t1 0.01478, mean
+  0.5228.
 
 ## Task 5 compute per component (bench/task5_cost.py; real Task 5 configs, FlopCounterMode, fp32, per sample)
 - VAE encoder 4.25M / 31.4 GFLOPs; decoder 5.53M / 46.2; G_img 21.6M / 26.0; world model 62.3M: 18.4 GFLOPs per
