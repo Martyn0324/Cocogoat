@@ -179,18 +179,28 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   current dominant gradient. Control $S/t5r_ctrl (t5r_mseonly.py: same WM, data, Adam, schedules, clip; MSE +
   context MSE only, 1 thread): held-out t+1 / t+4 0.317 / 0.824 at step 100 and 0.288 / 0.760 at step 200 vs
   copy 0.365 / 1.253. Fix candidate: wm_adv_cap (commit 0788b9a, off by default, tested).
-- t5r_cap/run: the A/B arm, the rehearsal's world-GAN stage with --override '{"wm_adv_cap": 1.0}' on the same
-  VAE (copied), 3 threads like the control. $S/t5rcap_watch.sh starts it when $S/t5r/run/worldgan/DONE appears
-  (~20:15-20:30 UTC; log $S/t5r_cap/run.txt; relaunch.sh restarts the watcher). Pass criteria, fixed at ~18:36
-  UTC before any result of this arm: (a) the control's criteria (1), (3), (4), (5); (b) final eval:
-  wm_latent_mse below copy_latent_mse at every horizon step 1..8, and below the control's at steps 1 and 8;
-  (c) frame KID at t8 (wm_frame_kid_t8) no worse than the control's final value by more than 10%; (d) image FD
-  (image_fid_256) no worse than the control's final value by more than 10% (the cap changes only the world
-  model's gradients). Pass (b)-(d) -> recommend wm_adv_cap 1.0 for Colab (default on, with a test); fail (c) or
-  (d) -> report the trade-off and keep it off by default; fail (b) -> back to root-cause investigation.
-  Changed at ~18:40 UTC, before the arm started: the cap's reference is now the MSE anchor as weighted
-  (mse_weight x rollout MSE), not the bare MSE. Reason (no result seen): mse_weight decays 1.0 -> 0.05, so a cap
-  on the bare MSE lets the critics outweigh the anchor ~20:1 by the end, the regime that stalled the control.
+- PERTURBED: from 18:28 to 18:56 UTC my extra single-thread jobs (the MSE-only control, a script check, the
+  gradient script) put a 5th thread on the 4 cores; the 3-thread rehearsal ran ~20x slower (25 steps in 24 min
+  incl. two evaluations; 0.017 it/s vs ~0.45), so its wall-clock schedules advanced ~0.3 h with almost no steps.
+  Its numbers up to step 889 (eval at 18:34, step reached before 18:31) are clean; later ones are not a fair
+  reference. Lesson: no extra CPU job while a multi-thread arm runs.
+- t5r_ab/{ctrl,cap}/run: the A/B, replacing the planned 3-thread cap arm (decided ~19:00 UTC, before any cap
+  result): the rehearsal's world-GAN stage on copies of its VAE, ctrl (no override) and cap
+  (--override '{"wm_adv_cap": 1.0}'; reference = mse_weight x rollout MSE, commit 47994ac), side by side at 2
+  threads each, same seed and contention. $S/t5r_ab_watch.sh (idempotent; relaunch.sh restarts it) waits for
+  $S/t5r/run/worldgan/DONE, runs the full pytest suite on 3 threads ($S/t5r_ab/pytest.txt, exit code in
+  pytest.rc), waits for L_lat's step 4000, then starts both arms (logs $S/t5r_ab/{ctrl,cap}.txt, metrics
+  $S/t5r_ab/*/run/worldgan/metrics.jsonl; watch.log). Pass criteria for cap, fixed at ~18:36 UTC (reference
+  now ctrl instead of the 3-thread run): (a) the rehearsal's criteria (1), (3), (4), (5); (b) final eval:
+  wm_latent_mse below copy_latent_mse at every horizon step 1..8, and below ctrl's at steps 1 and 8; (c)
+  wm_frame_kid_t8 no worse than ctrl's final value by more than 10%; (d) image_fid_256 no worse than ctrl's
+  final value by more than 10%. Pass (b)-(d) -> recommend wm_adv_cap 1.0 for Colab (default on, with a test);
+  fail (c) or (d) -> report the trade-off and keep it off; fail (b) -> back to root-cause investigation.
+  Visual check (criterion 5) of the 3-thread run at steps 373 and 889: in the rollout grids the predicted
+  digits fade to black within a few frames (2 of 4 clips) or smear into blobs; the image generator's samples
+  are specks on black. A blank frame scores about as well as copying in latent MSE, which is why the MSE
+  sat near copy level. Gradient check at step 899 (bench/t5_grad_terms.py): D_T's gradient 2.2-2.5x the
+  MSE's, cosine -0.64..-0.72 (stronger than at step 373); D_lat's cosine +0.32..+0.46.
 
 ## Noted, not acted on
 - data/images.py load_array_images caches `<stem>_u8.npy` by file name only (local and Drive caches): a dataset
@@ -215,4 +225,6 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
 - Background tasks die at their timeout (max 2 h): launch long-lived orchestrators with
   `setsid nohup ./x.sh > log 2>&1 < /dev/null &`.
 - Never sleep > ~110 s in a foreground Bash call; use background waiters.
+- Never start a CPU job while multi-thread arms fill the 4 cores: one extra thread stalled the 3-thread
+  rehearsal ~20x (18:28-18:56 UTC, OpenMP threads waiting at barriers); light reads (grep, tail) are fine.
 - py-spy is installed in the venv: `py-spy dump --pid <pid>` shows where a run is.
