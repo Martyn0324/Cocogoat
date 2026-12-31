@@ -152,6 +152,9 @@ class Task4Config:
     sr_adv: float = 0.05
     sr_adv_start: float = 0.1
     sr_gamma: tuple = (10.0, 1.0)
+    # fraction of each SR batch whose low-res input comes from train_sr's lr_map instead of degrade() (Task 5 passes
+    # the VAE round trip: the decoder's blur and seams are what its SR meets); no effect without an lr_map
+    sr_mapped_prob: float = 0.0
     # ---- evaluation / cadence ----
     eval_n: int = 10000
     final_n: int = 10000
@@ -453,7 +456,36 @@ def train_base(cfg: Task4Config, low: np.ndarray, emb: np.ndarray, device, run_d
 # stage: x4 super-resolution GAN
 # --------------------------------------------------------------------------------------
 
-def train_sr(cfg: Task4Config, hr: np.ndarray, device, run_dir: Path) -> Path:
+def paired_crops(hr_bank: torch.Tensor, lr_bank: torch.Tensor, b: int, size: int, scale: int):
+    """``b`` random size x size crops of uint8 NCHW ``hr_bank`` and the matching (size // scale) crops of its
+    low-res counterpart ``lr_bank`` (same rows, H // scale x W // scale): offsets on the scale grid, so both cover
+    the same pixels. Returns floats in [-1, 1]."""
+    idx = torch.randint(hr_bank.shape[0], (b,))
+    ys = torch.randint(0, (hr_bank.shape[2] - size) // scale + 1, (b,)) * scale
+    xs = torch.randint(0, (hr_bank.shape[3] - size) // scale + 1, (b,)) * scale
+    s = size // scale
+    hr_c = torch.stack([hr_bank[int(i), :, int(y):int(y) + size, int(x):int(x) + size]
+                        for i, y, x in zip(idx.tolist(), ys.tolist(), xs.tolist())])
+    lr_c = torch.stack([lr_bank[int(i), :, int(y) // scale:int(y) // scale + s, int(x) // scale:int(x) // scale + s]
+                        for i, y, x in zip(idx.tolist(), ys.tolist(), xs.tolist())])
+    return hr_c.float() / 127.5 - 1, lr_c.float() / 127.5 - 1
+
+
+@torch.no_grad()
+def map_bank(bank: torch.Tensor, fn, scale: int, chunk: int = 64) -> torch.Tensor:
+    """uint8 NCHW low-res images fn(x) for every image x of ``bank`` (fn: floats in [-1, 1] -> H // scale)."""
+    out = torch.empty((bank.shape[0], bank.shape[1], bank.shape[2] // scale, bank.shape[3] // scale),
+                      dtype=torch.uint8, device=bank.device)
+    for i in range(0, bank.shape[0], chunk):
+        y = fn(bank[i:i + chunk].float() / 127.5 - 1).float().clamp(-1, 1)
+        out[i:i + chunk] = ((y + 1) * 127.5).round().to(torch.uint8)
+    return out
+
+
+def train_sr(cfg: Task4Config, hr: np.ndarray, device, run_dir: Path, lr_map=None) -> Path:
+    """lr_map: optional function from high-res frames (floats in [-1, 1]) to the low-res images the SR net meets at
+    generation (Task 5: the VAE round trip of the downsampled frame). With cfg.sr_mapped_prob > 0 it is applied
+    once to every bank image, and that fraction of each batch uses aligned crops of it instead of degrade()."""
     from cocogoat.losses.perceptual import PerceptualLoss
 
     rd = RunDir(run_dir, config=cfg)
@@ -467,6 +499,14 @@ def train_sr(cfg: Task4Config, hr: np.ndarray, device, run_dir: Path) -> Path:
         rd.print(f"SR: {hr_bank.shape[0]} training / {n_val} validation HR images on GPU")
         scale = cfg.hr_res // cfg.low_res
         cfg.sr.scale = scale
+        lr_bank = lr_val_bank = None
+        if lr_map is not None:  # validation always scores the mapped inputs too (the inputs met at generation)
+            t0 = time.time()
+            lr_val_bank = map_bank(val_bank, lr_map, scale)
+            if cfg.sr_mapped_prob > 0:
+                lr_bank = map_bank(hr_bank, lr_map, scale)
+                rd.print(f"SR: mapped low-res inputs for {cfg.sr_mapped_prob:.0%} of each batch "
+                         f"({time.time() - t0:.0f} s, {lr_bank.numel() / 2**30:.2f} GB)")
         net = SRNet(cfg.sr).to(device)
         cfg.sr_D.resolution = cfg.sr_crop
         D = Discriminator(cfg.sr_D).to(device)
@@ -492,9 +532,15 @@ def train_sr(cfg: Task4Config, hr: np.ndarray, device, run_dir: Path) -> Path:
                                for i, y, x in zip(idx.tolist(), ys.tolist(), xs.tolist())])
             return out.float() / 127.5 - 1
 
+        # fixed validation crops from their own seed; then back to the training stream (on a resume: the
+        # checkpoint's, which a bare manual_seed here used to reset, so each session replayed the first batches)
+        train_rng = rng_state()
         torch.manual_seed(123)
         val_hr = crops(val_bank, min(64, 8 * n_val), cfg.sr_crop)
         val_lr = degrade(val_hr, scale, blur_prob=0.0, noise_prob=0.0)
+        if lr_val_bank is not None:  # validation frames through lr_map: the SR's inputs at generation
+            val_hr_m, val_lr_m = paired_crops(val_bank, lr_val_bank, min(64, 8 * n_val), cfg.sr_crop, scale)
+        set_rng_state(train_rng)
 
         def checkpoint():
             rd.save_checkpoint({"net": net.state_dict(), "D": D.state_dict(), "opt": opt.state_dict(),
@@ -507,6 +553,13 @@ def train_sr(cfg: Task4Config, hr: np.ndarray, device, run_dir: Path) -> Path:
             bic = F.interpolate(val_lr, scale_factor=scale, mode="bicubic", align_corners=False).clamp(-1, 1)
             m = {"psnr_sr": float(psnr(sr, val_hr).mean()), "psnr_bicubic": float(psnr(bic, val_hr).mean()),
                  "lpips_sr": float(lpips(sr, val_hr)), "lpips_bicubic": float(lpips(bic, val_hr))}
+            if lr_val_bank is not None:
+                with autocast(device, cfg.amp):
+                    sr_m = net(val_lr_m).float().clamp(-1, 1)
+                bic_m = F.interpolate(val_lr_m, scale_factor=scale, mode="bicubic", align_corners=False).clamp(-1, 1)
+                m.update(psnr_sr_mapped=float(psnr(sr_m, val_hr_m).mean()), lpips_sr_mapped=float(lpips(sr_m, val_hr_m)),
+                         psnr_bicubic_mapped=float(psnr(bic_m, val_hr_m).mean()),
+                         lpips_bicubic_mapped=float(lpips(bic_m, val_hr_m)))
             rd.log_metrics(kind="sr_val", step=step, tag=tag, **m)
             rd.print(f"[sr val {tag}] " + " ".join(f"{k}={v:.4g}" for k, v in m.items()))
             save_grid(torch.cat([bic[:4], sr[:4], val_hr[:4]]), rd.path / "samples" / f"sr_{tag}.png", nrow=4)
@@ -525,10 +578,17 @@ def train_sr(cfg: Task4Config, hr: np.ndarray, device, run_dir: Path) -> Path:
             set_optimizer_hparams(opt, lr=lr)
             set_optimizer_hparams(opt_D, lr=lr)
             slot.gamma = log_cosine_interp(*cfg.sr_gamma, progress)
-            hr_c = crops(hr_bank, cfg.sr_batch, cfg.sr_crop)
+            if lr_bank is None:
+                hr_c = crops(hr_bank, cfg.sr_batch, cfg.sr_crop)
+            else:
+                hr_c, lr_m = paired_crops(hr_bank, lr_bank, cfg.sr_batch, cfg.sr_crop, scale)
             flip = torch.rand(cfg.sr_batch, device=device) < 0.5
             hr_c = torch.where(flip[:, None, None, None], hr_c.flip(3), hr_c)
             lr_c = degrade(hr_c, scale)
+            if lr_bank is not None:
+                lr_m = torch.where(flip[:, None, None, None], lr_m.flip(3), lr_m)
+                use = torch.rand(cfg.sr_batch, device=device) < cfg.sr_mapped_prob
+                lr_c = torch.where(use[:, None, None, None], lr_m, lr_c)
             with autocast(device, cfg.amp):
                 sr = net(lr_c).float()
             l1 = (sr - hr_c).abs().mean()
@@ -568,7 +628,7 @@ def train_sr(cfg: Task4Config, hr: np.ndarray, device, run_dir: Path) -> Path:
         final = validate("final")
         torch.save({"net": net.state_dict(), "sr_config": dataclasses.asdict(cfg.sr), "val": final}, out_path)
         rd.mark_done({"val": final, "budget_hours": cfg.sr_hours, "steps": step})
-        del hr_bank, val_bank, net, D, trainer
+        del hr_bank, val_bank, lr_bank, lr_val_bank, net, D, trainer
         gc.collect()
         torch.cuda.empty_cache()
         return out_path

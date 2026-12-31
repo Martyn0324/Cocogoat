@@ -699,8 +699,13 @@ def test_task5_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(t5, "train_worldgan", watched)
     make_fake_clips(tmp_path / "clips", n=4, frames=60, size=(160, 96))
     run = tmp_path / "run"
-    t5.main(["--smoke", "--local_clips", str(tmp_path / "clips"), "--run_dir", str(run), "--device", "cpu"])
+    t5.main(["--smoke", "--local_clips", str(tmp_path / "clips"), "--run_dir", str(run), "--device", "cpu",
+             "--override", '{"sr_mapped_prob": 0.5}'])
     assert seen["calls"] > 0 and seen["max"] <= 2, seen
+    sr_val = [json.loads(line) for line in (run / "sr" / "metrics.jsonl").read_text().splitlines()]
+    sr_val = [r for r in sr_val if r.get("kind") == "sr_val"]  # SR inputs from the VAE round trip, scored too
+    assert sr_val and all(math.isfinite(r["lpips_sr_mapped"]) and math.isfinite(r["psnr_bicubic_mapped"])
+                          for r in sr_val)
     rows = [json.loads(line) for line in (run / "worldgan" / "metrics.jsonl").read_text().splitlines()]
     train = [r for r in rows if r.get("kind") == "train"]
     assert train and all(r["wm_mse_ctx"] > 0 and math.isfinite(r["wm_mse"]) for r in train)
@@ -809,3 +814,104 @@ def test_task5_sliding_rollout_keeps_each_frames_noise_like_the_cached_training_
                 assert torch.equal(seen[frame], nz[:, j]), f"frame {frame} got a new noise draw"
             seen[frame] = nz[:, j]
     assert max(starts) > 0 and len(seen) == 4 + 10 - 1
+
+
+def test_sr_paired_crops_align_low_res_with_high_res():
+    """SR training on mapped inputs (Task 5: the VAE round trip of each frame) crops the high-res frame and the
+    matching low-res image together: offsets on the scale grid, so the low-res crop covers the same pixels."""
+    import torch.nn.functional as F
+
+    from cocogoat.tasks.task4_hires import paired_crops
+
+    torch.manual_seed(0)
+    lo = torch.randint(0, 256, (5, 3, 8, 6), dtype=torch.uint8)
+    hr = lo.repeat_interleave(4, 2).repeat_interleave(4, 3)  # constant 4x4 blocks: lo is hr's exact 4x pooling
+    for _ in range(3):
+        hr_c, lr_c = paired_crops(hr, lo, 7, 16, 4)
+        assert hr_c.shape == (7, 3, 16, 16) and lr_c.shape == (7, 3, 4, 4)
+        assert hr_c.min() >= -1 and hr_c.max() <= 1  # floats in [-1, 1], like crops()
+        assert torch.equal(lr_c, hr_c[:, :, ::4, ::4])  # off the grid, a crop would start inside a block
+        assert torch.allclose(F.avg_pool2d(hr_c, 4), lr_c, atol=1e-6)
+
+
+def _tiny_sr_setup(tmp_path, monkeypatch):
+    """A tiny SR stage (8 -> 32 px, whole-frame crops) whose training inputs are recorded (forward calls with grad)."""
+    import cocogoat.tasks.task4_hires as t4
+    from cocogoat.models import sr as sr_mod
+
+    cfg = t4.smoke_config(t4.Task4Config(run_dir=str(tmp_path)))
+    cfg.low_res, cfg.hr_res, cfg.sr_batch = 8, 32, 3
+    cfg.sr_hours = 100.0  # schedule progress stays ~0: no adversarial phase, so only the data draws use the RNG
+    rng = np.random.default_rng(0)
+    hr = rng.integers(0, 256, (12, 32, 32, 3), dtype=np.uint8)
+    rec = {"inputs": [], "stop_at": None}
+    fwd = sr_mod.SRNet.forward
+
+    class Stop(Exception):
+        pass
+
+    def forward(self, x):
+        if torch.is_grad_enabled():
+            rec["inputs"].append(x.detach().clone())
+            if rec["stop_at"] and len(rec["inputs"]) == rec["stop_at"]:
+                raise Stop  # an interrupted session: the checkpoint of the previous step is on disk
+        return fwd(self, x)
+
+    monkeypatch.setattr(sr_mod.SRNet, "forward", forward)
+    return t4, cfg, hr, rec, Stop
+
+
+def test_sr_training_continues_its_random_stream_after_a_resume(tmp_path, monkeypatch):
+    """train_sr restores the checkpoint's RNG state; drawing the fixed validation crops must not then reset it
+    (torch.manual_seed(123) did, so every resumed session replayed the batches of the first session's steps)."""
+    import pytest
+
+    t4, cfg, hr, rec, Stop = _tiny_sr_setup(tmp_path, monkeypatch)
+    cfg.max_steps = 6
+    torch.manual_seed(0)
+    t4.train_sr(cfg, hr, torch.device("cpu"), tmp_path / "a")  # one session, steps 1..6
+    full = rec["inputs"]
+    rec["inputs"], rec["stop_at"] = [], 4
+    torch.manual_seed(0)
+    with pytest.raises(Stop):  # the session stops in step 4; steps 1..3 are checkpointed
+        t4.train_sr(cfg, hr, torch.device("cpu"), tmp_path / "b")
+    assert all(torch.equal(a, b) for a, b in zip(rec["inputs"][:3], full[:3]))
+    rec["inputs"], rec["stop_at"] = [], None
+    torch.manual_seed(1)  # a new session starts from another global state; the checkpoint restores the stream
+    t4.train_sr(cfg, hr, torch.device("cpu"), tmp_path / "b")  # resumes at step 3: steps 4..6
+    assert len(rec["inputs"]) == 3
+    assert all(torch.equal(a, b) for a, b in zip(rec["inputs"], full[3:])), "the resumed batches differ"
+
+
+def test_sr_mapped_inputs_replace_degrade_only_when_asked(tmp_path, monkeypatch):
+    """With an lr_map, the SR validation also scores mapped inputs (a diagnostic); training uses them only for the
+    sr_mapped_prob fraction of each batch, and with sr_mapped_prob = 0 its batches are those of a run without one."""
+    import json
+
+    import torch.nn.functional as F
+
+    t4, cfg, hr, rec, _ = _tiny_sr_setup(tmp_path, monkeypatch)
+    cfg.max_steps = 3
+    lr_map = lambda x: -F.avg_pool2d(x, 4)  # noqa: E731 - easy to tell apart from degrade(): a negative image
+    bank = torch.from_numpy(hr[:-1]).permute(0, 3, 1, 2).contiguous()
+    m = t4.map_bank(bank, lr_map, 4).float() / 127.5 - 1
+    cands = torch.cat([m, m.flip(3)])
+
+    def is_mapped(x):  # each sample: one of the mapped training frames, possibly mirrored
+        return [bool((cands - s).abs().flatten(1).amax(1).min() < 1e-6) for s in x]
+
+    torch.manual_seed(0)
+    t4.train_sr(cfg, hr, torch.device("cpu"), tmp_path / "plain")
+    plain, rec["inputs"] = rec["inputs"], []
+    torch.manual_seed(0)
+    t4.train_sr(cfg, hr, torch.device("cpu"), tmp_path / "diag", lr_map=lr_map)  # sr_mapped_prob = 0: diagnostic only
+    assert all(torch.equal(a, b) for a, b in zip(rec["inputs"], plain)) and len(plain) == 3
+    vals = [json.loads(l) for l in (tmp_path / "diag" / "metrics.jsonl").read_text().splitlines()]
+    vals = [v for v in vals if v.get("kind") == "sr_val"]
+    assert vals and all("lpips_sr_mapped" in v and "lpips_bicubic_mapped" in v for v in vals)
+    assert not any(any(is_mapped(x)) for x in plain)
+
+    rec["inputs"] = []
+    cfg.sr_mapped_prob = 1.0
+    t4.train_sr(cfg, hr, torch.device("cpu"), tmp_path / "all", lr_map=lr_map)
+    assert len(rec["inputs"]) == 3 and all(all(is_mapped(x)) for x in rec["inputs"])

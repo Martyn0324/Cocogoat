@@ -210,6 +210,16 @@ hypothesis (open), not tested here.
 **Expected result.** More base hours give lower FID along the observed curve, with slow gains (11.15 -> 11.06 in
 the last hour).
 
+**Fixed on the way** (tested; it affects Task 4's and Task 5's SR stage).
+- The bug: on a resume, `train_sr` restored the checkpoint's random state, then called `torch.manual_seed(123)`
+  to draw its fixed validation crops. That reset the stream, so every resumed session replayed the batches of
+  the first session's first steps: the same crops, flips and degradations.
+- The fix: the validation crops are now drawn between saving and restoring the training state. A test
+  interrupts a session at step 4 and resumes it; the resumed batches must equal those of an uninterrupted run.
+  Before the fix they equalled steps 1-3.
+- How much it cost on Colab: unknown, and likely little, since repeated batches are not lost data. Whether the
+  SR stages resumed at all is in their `log.txt`.
+
 ## Task 5: world GAN at 1024 px
 
 **Evidence.** The world-GAN stage ran out of CUDA memory at the first batch, even with one training clip (log:
@@ -355,11 +365,23 @@ look better than the VAE's reconstructions: rFID 51 at 256 px, blur, and seams a
    efficiency (itself low: ~23 TFLOP/s of matmul/conv work before the critic). Candidates (not checked): the double-backward-safe attention in the critic (no fused
    kernel), DiffAugment's memory-bound ops, the R1/R2 pass. A `torch.profiler` trace of a few steps on Colab
    would tell.
-3. *Proposal:* train the SR on decoded frames (input: decode(encode(real 256 px frame)), target: the real
-   1024 px frame). In Task 5 the SR only ever sees decoder outputs, with the decoder's blur and seams; Task 4's
-   SR is trained on blurred, downsampled real frames instead. Training on the degradation the model will meet is
-   the idea of Real-ESRGAN (Wang et al., arXiv 2107.10833). It matches the open Task 4 question (patch FID 25.2
-   vs FID_1024 11.4).
+3. Train the SR on decoded frames: input decode(encode(real 256 px frame)), target the real 1024 px frame. In
+   Task 5 the SR only ever sees decoder outputs, which carry the decoder's own errors (lost fine texture, seams on
+   its 8 px latent cells). Its SR is trained on degrade() of real frames instead: a mild blur (sigma <= 1.2 px at
+   1024 px, so <= 0.3 px at 256 px) plus noise. Training on the degradation the model will meet is the idea of
+   Real-ESRGAN (Wang et al., arXiv 2107.10833); it matches the open Task 4 question (patch FID 25.2 vs FID_1024
+   11.4). *Built and tested*, off by default because no A/B exists yet (none is possible on CPU: no
+   high-resolution data here):
+   - `Task5Config.sr_mapped_prob`: the fraction of each SR batch whose input is the VAE round trip (average
+     pool to 256 px, encode, decode) instead of degrade().
+   - Training on those inputs is tested, and with the option at 0 the training batches are unchanged (tested).
+     A one-time pass maps the bank; at 8,550 frames that is ~1.7 GB of uint8 on the GPU, and an estimated well
+     under a minute.
+   - The SR validation now always scores mapped inputs too (`psnr/lpips_sr_mapped` against
+     `*_bicubic_mapped`). So a run at the default 0 already measures the gap: the SR's gain over bicubic on
+     decoded inputs, next to its gain on degrade() inputs.
+   - *Expected* with 0.5: lower `lpips_sr_mapped` and sharper 1024 px frames at generation (`image_fid_1024`),
+     for at most a small loss on clean inputs. The size of the effect is unknown.
 4. Flicker: decoder and SR run per frame. The final evaluation already compares the mean absolute frame
    difference of generated and real clips (`video_mean_abs_frame_diff_*`); excess over real is flicker.
 

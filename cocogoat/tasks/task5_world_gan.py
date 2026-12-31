@@ -168,6 +168,12 @@ class Task5Config:
     # ---- SR (Task 4 trainer on Inter4K HR frames) ----
     sr: SRConfig = field(default_factory=SRConfig)
     sr_hours: float = 2.0
+    # fraction of each SR batch whose low-res input is the VAE round trip of the frame (avg-pool to low_res,
+    # encode, decode) instead of degrade() of it. At generation the SR meets the decoder's own errors (lost fine
+    # texture, seams on its 8 px latent cells); degrade() makes a mild blur (sigma <= 1.2 px at 1024 px, i.e.
+    # <= 0.3 px at 256 px) and noise. Experimental (no A/B yet). The SR validation scores these inputs either way
+    # (psnr/lpips_sr_mapped vs *_bicubic_mapped), so a run with 0 measures the gap.
+    sr_mapped_prob: float = 0.0
     # ---- eval / cadence ----
     eval_images: int = 5000
     eval_videos: int = 48
@@ -859,10 +865,22 @@ def run(cfg: Task5Config) -> dict:
                 t4.sr_D = DiscriminatorConfig(resolution=32, channels={32: 16, 16: 16, 8: 16, 4: 16}, blocks=1,
                                               expansion=2.0, attn_res=(8,), heads=2)
                 t4.sr_crop, t4.sr_batch = 32, 2
+            t4.sr_mapped_prob = cfg.sr_mapped_prob
+            vae = load_vae(str(vae_path), device).requires_grad_(False).eval()
+            scale = cfg.hr_res // cfg.low_res
+
+            @torch.no_grad()
+            def lr_map(x):  # 1024 px frames -> what the SR meets at generation: the decoder's rendering at 256 px
+                with autocast(device, cfg.amp):
+                    return vae.decode_normalized(vae.encode_normalized(F.avg_pool2d(x, scale))).float()
+
             hr_train = np.where((hr_clip >= 0) & (hr_clip < n_clips - cfg.holdout_clips))[0]
             # a lazy view, not hr[hr_train]: the SR bank is filled chunk by chunk from the memory map, without a
             # full host copy of the training frames (8,550 x 1024 px = 25 GiB for the full dataset)
-            sr_path = train_sr(t4, _Rows(hr, hr_train) if len(hr_train) < len(hr_clip) else hr, device, root / "sr")
+            sr_path = train_sr(t4, _Rows(hr, hr_train) if len(hr_train) < len(hr_clip) else hr, device, root / "sr",
+                               lr_map=lr_map)
+            del vae
+            torch.cuda.empty_cache()
         if cfg.stage in ("eval", "all"):
             return final_eval(cfg, low, seg, hr, hr_clip, emb, gap, world_path, sr_path, device, root / "eval")
         return {}
