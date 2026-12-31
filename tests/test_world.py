@@ -1183,6 +1183,91 @@ def test_task5_world_gan_resume_continues_the_random_stream(tmp_path, monkeypatc
             assert torch.allclose(v.float(), final_b[k][name].float(), rtol=1e-5, atol=1e-7), (k, name)
 
 
+def test_cap_scales_only_the_critics_gradient_into_the_world_model():
+    """wm_adv_cap: the gradient that reaches the world model from the critics (through the GradScale view of its
+    predictions) is scaled to cap x the MSE gradient's norm when larger, never up; the MSE gradient is untouched."""
+    from cocogoat.tasks.task5_world_gan import GradScale, cap_adversarial_scale
+
+    torch.manual_seed(0)
+    x, target = torch.randn(8, 4), torch.randn(8, 3)
+    for k, cap in ((50.0, 1.0), (50.0, 0.5), (1e-3, 1.0)):  # critics' gradient large, large, tiny
+        W = torch.randn(4, 3, requires_grad=True)
+        holder = {"s": 1.0}
+        preds = x @ W
+        preds_adv = GradScale.apply(preds, holder)
+        adv = k * preds_adv.sum()
+        mse = (preds - target).square().mean()
+        s = cap_adversarial_scale(adv, preds_adv, mse, preds, cap, holder)
+        d_mse = (2 * (preds - target) / preds.numel()).detach()
+        expect = min(1.0, cap * float(d_mse.norm()) / float(torch.full_like(preds, k).norm()))
+        assert abs(s - expect) < 1e-6 * max(1.0, expect), (k, cap, s, expect)
+        (adv + mse).backward()
+        assert torch.allclose(W.grad, x.T @ (d_mse + s * k), atol=1e-6), (k, cap)
+        if k == 1e-3:
+            assert s == 1.0  # a small critic gradient is left as it is
+
+
+def test_task5_world_gan_applies_the_adversarial_cap(tmp_path, monkeypatch):
+    """With wm_adv_cap set, the stage scales the critics' gradient into the world model (logged wm_adv_scale). With
+    a vanishing cap the world model's first gradient equals its gradient without any critic term: both critics'
+    paths (D_lat's predicted frames, D_T's windows) go through the scaling; the image generator's do not."""
+    import dataclasses
+    import json
+
+    import cocogoat.tasks.task5_world_gan as t5
+    from cocogoat.models.latent_gan import LatentGenerator
+    from cocogoat.models.vae import VAE
+    from cocogoat.train.adversarial import AdversarialTrainer
+
+    torch.manual_seed(0)
+    cfg0 = t5.smoke_config(t5.Task5Config())
+    vae_path = tmp_path / "vae.pt"
+    torch.save({"vae": VAE(cfg0.vae_stage.vae).state_dict(), "vae_config": dataclasses.asdict(cfg0.vae_stage.vae)},
+               vae_path)
+    rng = np.random.default_rng(0)
+    low = rng.integers(0, 256, (6 * 12, 64, 64, 3), dtype=np.uint8)
+    seg = np.repeat(np.arange(6), 12)
+    emb = rng.normal(size=(6, 768)).astype(np.float32)
+    clip, grads = torch.nn.utils.clip_grad_norm_, []
+
+    def recording_clip(params, *a, **k):  # the generator step's gradients, right after its backward pass
+        params = list(params)
+        grads.append([q.grad.clone() if q.grad is not None else torch.zeros_like(q) for q in params])
+        return clip(params, *a, **k)
+
+    monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", recording_clip)
+
+    def run(name, steps, cap):
+        cfg = t5.smoke_config(t5.Task5Config())
+        cfg.max_steps, cfg.gan_hours, cfg.wm_adv_cap = steps, 100.0, cap
+        torch.manual_seed(0)
+        t5.train_worldgan(cfg, vae_path, low, seg, emb, torch.device("cpu"), tmp_path / name)
+        return cfg
+
+    cfg = run("capped", 2, 1e-3)
+    rows = [json.loads(line) for line in open(tmp_path / "capped" / "metrics.jsonl")]
+    scales = [r["wm_adv_scale"] for r in rows if r.get("kind") == "train"]
+    assert len(scales) == 2 and all(0.0 < v < 1.0 for v in scales), scales
+    n_img = len(list(LatentGenerator(cfg.G_img).parameters()))  # opt_G clips G_img's parameters, then G_wm's
+    grads.clear()
+    run("vanishing", 1, 1e-12)
+    capped = grads[0][n_img:]
+    grads.clear()
+    run("uncapped", 1, 0.0)
+    uncapped = grads[0][n_img:]
+    g_adv = AdversarialTrainer.g_adversarial_loss
+    monkeypatch.setattr(AdversarialTrainer, "g_adversarial_loss",
+                        lambda self, *a, **k: (lambda out: (0.0 * out[0], out[1]))(g_adv(self, *a, **k)))
+    grads.clear()
+    run("no_critics", 1, 0.0)
+    plain = grads[0][n_img:]
+    assert any(g.abs().sum() > 0 for g in plain)
+    assert not all(torch.allclose(a, b, rtol=1e-4, atol=1e-9) for a, b in zip(uncapped, plain)), \
+        "without the cap the critics' gradient should reach the world model"
+    for a, b in zip(capped, plain):
+        assert torch.allclose(a, b, rtol=1e-4, atol=1e-9), "a critic's gradient reaches the world model unscaled"
+
+
 def test_sr_mapped_inputs_replace_degrade_only_when_asked(tmp_path, monkeypatch):
     """With an lr_map, the SR validation also scores mapped inputs (a diagnostic); training uses them only for the
     sr_mapped_prob fraction of each batch, and with sr_mapped_prob = 0 its batches are those of a run without one."""

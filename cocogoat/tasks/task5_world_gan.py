@@ -165,6 +165,11 @@ class Task5Config:
     gamma_img: tuple = (30.0, 3.0)
     gamma_T: tuple = (1.0, 0.1)
     mse_weight: tuple = (1.0, 0.05)        # world-model regression anchor, decays as critics take over
+    # > 0: the critics' gradient on the world model's predicted frames (D_lat's and D_T's terms) is scaled down,
+    # when larger, to wm_adv_cap x the norm of the rollout MSE's (unweighted) gradient on the same frames. 0 = off.
+    # In a CPU rehearsal (postmortem/bench/t5_rehearsal.py) the critics' gradient was ~3x the MSE's and the
+    # temporal critic's pointed against it (cosine -0.38): the world model never left "copy the last frame".
+    wm_adv_cap: float = 0.0
     ot_weight: tuple = (0.1, 0.01)
     ctx_noise: float = 0.05
     ema_kimg: tuple = (10.0, 200.0)
@@ -292,6 +297,33 @@ def context_mse(extra: dict) -> torch.Tensor:
     if extra["ctx_preds"].shape[1] == 0:
         return extra["preds"].new_zeros(())
     return (extra["ctx_preds"] - extra["ctx_target"]).square().mean()
+
+
+class GradScale(torch.autograd.Function):
+    """Identity in the forward pass; the backward pass multiplies the gradient by holder["s"], read at backward
+    time, so the scale can be set after the loss is built (cap_adversarial_scale)."""
+
+    @staticmethod
+    def forward(ctx, x, holder):
+        ctx.holder = holder
+        return x.view_as(x)
+
+    @staticmethod
+    def backward(ctx, g):
+        return g * ctx.holder["s"], None
+
+
+def cap_adversarial_scale(adv: torch.Tensor, preds_adv: torch.Tensor, mse: torch.Tensor, preds: torch.Tensor,
+                          cap: float, holder: dict) -> float:
+    """Set holder["s"] so that the adversarial gradient that reaches the world model through preds_adv (the
+    GradScale view of preds that the critics see) has at most cap x the norm of the MSE gradient on preds.
+    Both gradients are taken at the predicted frames: the adversarial one back through the critics only, the MSE
+    one directly. The VAE stage balances its critic the same way, at its decoder's last layer (VQGAN)."""
+    holder["s"] = 1.0
+    d_adv = torch.autograd.grad(adv, preds_adv, retain_graph=True)[0]
+    d_mse = torch.autograd.grad(mse, preds, retain_graph=True)[0]
+    holder["s"] = float((cap * d_mse.norm() / (d_adv.norm() + 1e-12)).clamp(max=1.0))
+    return holder["s"]
 
 
 def prepare_data(cfg: Task5Config, rd: RunDir, device):
@@ -467,6 +499,8 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             outs = [seq[:, k - w + 1:k + 1].flatten(1, 2) for k in range(cfg.ctx, T)]
             return torch.stack(outs, 1).flatten(0, 1)
 
+        adv_scale = {"s": 1.0}  # GradScale factor of the critics' gradient on the predicted frames (wm_adv_cap)
+
         def make_batch(g_img, g_wm, with_grad: bool):
             x, segs = sample_clips(cfg.batch)
             z = x if cfg.precompute_latents else encode(x)
@@ -485,16 +519,17 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             j = torch.randint(T, (cfg.batch,), device=device)
             real_frames = z[torch.arange(cfg.batch, device=device), j]
             jp = torch.randint(cfg.roll, (cfg.batch,), device=device)
-            pred_frames = preds[torch.arange(cfg.batch, device=device), jp]
+            preds_adv = GradScale.apply(preds, adv_scale) if with_grad and cfg.wm_adv_cap > 0 else preds
+            pred_frames = preds_adv[torch.arange(cfg.batch, device=device), jp]
             with torch.no_grad(), autocast(device, cfg.amp):
                 x_real_dec = decode(real_frames).float()
-            fake_seq = torch.cat([z[:, :cfg.ctx], preds], dim=1)
+            fake_seq = torch.cat([z[:, :cfg.ctx], preds_adv], dim=1)
             real = {"lat": torch.cat([real_frames, z[torch.arange(cfg.batch, device=device), cfg.ctx + jp]]),
                     "img": x_real_dec, "win": windows(real_seq)}
             fake = {"lat": torch.cat([zi, pred_frames]), "img": xi, "win": windows(fake_seq)}
             cond = {"lat": torch.cat([c, c]), "img": c, "T": c.repeat_interleave(cfg.roll, 0)}
             extra = {"preds": preds, "target": z[:, cfg.ctx:], "ctx_preds": ctx_preds, "ctx_target": z[:, 1:cfg.ctx],
-                     "zi": zi, "noise": noise}
+                     "zi": zi, "noise": noise, "preds_adv": preds_adv}
             return real, fake, cond, extra
 
         H = cfg.eval_horizon
@@ -607,6 +642,8 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             mse = (extra["preds"] - extra["target"]).square().mean()
             mse_ctx = context_mse(extra)
             ot = (extra["zi"] - extra["noise"]).square().mean()
+            if cfg.wm_adv_cap > 0:
+                cap_adversarial_scale(adv, extra["preds_adv"], mse, extra["preds"], cfg.wm_adv_cap, adv_scale)
             loss = adv + mse_w * (mse + mse_ctx) + ot_w * ot
             opt_G.zero_grad(set_to_none=True)
             loss.backward()
@@ -622,7 +659,7 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                 dt = time.time() - t_log
                 stats = {**to_floats(d_stats), **to_floats(g_stats), "wm_mse": float(mse.detach()),
                          "wm_mse_ctx": float(mse_ctx.detach()), "mse_w": mse_w,
-                         "ot": float(ot), "ot_w": ot_w, "lr": lr,
+                         "ot": float(ot), "ot_w": ot_w, "lr": lr, "wm_adv_scale": adv_scale["s"],
                          "it_per_s": n_log / max(dt, 1e-9)}
                 bad = bad + 1 if not all(math.isfinite(v) for v in stats.values()) else 0
                 if bad >= 3:

@@ -11,6 +11,7 @@ MNIST-test digits (new shapes, same dynamics). Conditioning, standing in for Tas
 each clip's middle frame: ResNet-18 features of the middle frame, centred, randomly projected to 768-d and
 normalised. Image FD uses ResNet-18 features (the benches' metric; no Inception weights offline).
 Usage (repo root): PYTHONPATH=. python postmortem/bench/t5_rehearsal.py --mnist DIR --out DIR [--threads 3]
+A second arm can reuse a finished VAE: copy its vae/ folder into the new --out and pass --stages worldgan.
 """
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ from cocogoat.models.gan2d import DiscriminatorConfig  # noqa: E402
 from cocogoat.models.latent_gan import LatentGeneratorConfig  # noqa: E402
 from cocogoat.models.vae import VAEConfig  # noqa: E402
 from cocogoat.models.world import WorldModelConfig  # noqa: E402
+from cocogoat.tasks.common import apply_overrides, parse_override  # noqa: E402
 
 
 def make_data(mnist: str, n_train: int, n_hold: int, frames: int):
@@ -80,6 +82,7 @@ def main():
     ap.add_argument("--vae_hours", type=float, default=0.5)
     ap.add_argument("--gan_hours", type=float, default=2.5)
     ap.add_argument("--threads", type=int, default=1)
+    ap.add_argument("--override", default=None, help="JSON applied to the Task5Config, e.g. '{\"wm_adv_cap\": 1.0}'")
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
     data = make_data(args.mnist, args.train_clips, args.hold, args.frames)
@@ -91,6 +94,7 @@ def main():
     t5.make_feature_fn = t2.make_feature_fn = feat_fn
     for stage in args.stages.split(","):
         cfg = rehearsal_config(args)
+        apply_overrides(cfg, parse_override(args.override))
         cfg.stage = stage
         t5.run(cfg)
 
