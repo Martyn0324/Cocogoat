@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~17:20 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~19:15 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -88,9 +88,16 @@ cleanup; a9a1bae checkpoint; 1b1fea4 evidence "f8 VAE: up-sampler and crop A/B" 
 2e3858c notebook headers name RUN_DIR's new defaults; 64fe94b f8 up-sampler result (report + evidence);
 16cd86b Task 5 world-GAN: FD reference frames from their own seed + resume test (report Task 5 item 9; 5
 mutations caught); 7de1b18 Task 3 VAE trains on 32 px crops (`_vae_stage_defaults().vae_crop = 32`),
-notebook 03 gets OVERRIDE, report/evidence/guide. THIS COMMIT: SR up-sampler A/B result (SR keeps sub-pixel;
+notebook 03 gets OVERRIDE, report/evidence/guide. 2ca395c SR up-sampler A/B result (SR keeps sub-pixel;
 report Task 5 root cause 4, evidence), bench/t5_rehearsal.py (Task 5 dress rehearsal driver).
-Full suite at 64fe94b: 85 passed (331.6 s); +1 test since (world-GAN resume).
+0788b9a `Task5Config.wm_adv_cap` (off by default): `GradScale` view of the world model's predictions feeds
+D_lat and D_T; `cap_adversarial_scale` scales the critics' gradient on them to <= cap x the MSE anchor's
+(tests `test_cap_scales_only_the_critics_gradient_into_the_world_model`,
+`test_task5_world_gan_applies_the_adversarial_cap`); 47994ac the reference is mse_weight x rollout MSE (mutation
+to the bare MSE caught; 6 mutations caught in all); t5_rehearsal.py --override. 4aec028 bench/t5_grad_terms.py
+and bench/t5_mse_only.py (Task 5 root-cause diagnostics). 2fb9c71 big-O table SR entry.
+Full suite at 64fe94b: 85 passed (331.6 s); +3 tests since (world-GAN resume, two cap tests). The A/B watcher
+runs the full suite once the 3-thread rehearsal is done ($S/t5r_ab/pytest.txt).
 pyflakes (scratch venv $S/ipy_env) on the session's files: the "undefined name" reports in task4_hires.py and
 task5_world_gan.py are false positives (names deleted by `del` after the closures' last calls; no closure
 escapes); the rest are unused imports in older code, left alone.
