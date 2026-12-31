@@ -17,7 +17,8 @@ GOAL: make each of the five tasks work (Task 5 unifies all). Milestones, in orde
 3. Review Task 5's world model (bottlenecks, big-O, visual appeal, control). STATUS: written ("Task 5 review"
    section of postmortem.md); its items are labelled measured / tested / proposal.
 Rules: pre-trained classifiers/embeddings OK (VGG, Inception, CLIP, ResNet features); no pre-trained generative
-models, no distillation, no human evaluation, no checkpoint choice on test data. No training on the user's
+image models (a pre-trained language model is allowed: "It'll be used to generate words, not images directly, so it
+fits", user ~20:45 UTC), no distillation, no human evaluation, no checkpoint choice on test data. No training on the user's
 machine; small CPU tests here; real training is the user's on Colab (the user decides budgets). Check library
 versions before using an API. Never commit Drive IDs, personal paths or dataset contents.
 

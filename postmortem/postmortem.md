@@ -17,6 +17,8 @@ The raw numbers behind it are in `evidence.md`, and the CPU benches that produce
   - labels and conditioning: CLIP embeddings;
   - a training loss: LPIPS-VGG, in the VAE and SR stages;
   - Task 4's projected critic: frozen DINOv2-S features (part of the project's design before this post-mortem).
+  - The user's ruling (2026-12-31): the ban covers pre-trained models that generate images. A pre-trained
+    language model generates words, not images, so it is allowed (none is used yet).
 - Confidence labels: **established** (measured or proven in code), **likely** (fits all evidence, not reproduced
   end-to-end), **open** (competing explanations, the next run's logs decide).
 
@@ -608,8 +610,9 @@ motion's conditioning together: expression, colours, strokes and background cann
    256 tokens today = 1,792 tokens = 1,792 frames at one token each). G_wm renders each frame from its planned
    embedding and its short window of latents, which keeps details consistent from frame to frame. Text prompts and
    events would enter the plan through CLIP's text encoder with the gap correction Tasks 4 and 5 already use
-   (`text_conditions`); a language model could write them, as Genie 3 takes text "world events" (a pretrained
-   generative text model: the user's call under the rules). Needs per-frame embeddings in the latent bank,
+   (`text_conditions`); a language model could write them, as Genie 3 takes text "world events" (allowed: the
+   user ruled that a language model fits the rules, since it generates words, not images). Needs per-frame
+   embeddings in the latent bank,
    per-frame conditioning in G_wm (today one embedding per clip) and the planner. Risk: CLIP embeddings ignore
    much detail and change little within a shot, so the plan carries scene content and events, and consistency
    still rests on the renderer's window. Untested; after the image framework works.
