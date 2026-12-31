@@ -1113,6 +1113,66 @@ def test_sr_training_continues_its_random_stream_after_a_resume(tmp_path, monkey
     assert all(torch.equal(a, b) for a, b in zip(rec["inputs"], full[3:])), "the resumed batches differ"
 
 
+def test_task5_world_gan_resume_continues_the_random_stream(tmp_path, monkeypatch):
+    """A Colab disconnect in the middle of the world-GAN stage: the next session resumes from the last checkpoint and
+    draws the batches an uninterrupted run would have drawn. Its FD reference frames come from their own seed, so
+    every session scores against the same frames; they used to be drawn from the training stream at each session's
+    first evaluation, which also shifted the batches after a resume."""
+    import dataclasses
+
+    import pytest
+
+    import cocogoat.tasks.task5_world_gan as t5
+    from cocogoat.data.video import LatentClipBank
+    from cocogoat.models.vae import VAE
+
+    cfg = t5.smoke_config(t5.Task5Config())
+    cfg.max_steps, cfg.gan_hours = 6, 100.0  # schedule progress stays ~0; evaluation and checkpoints every step
+    torch.manual_seed(0)
+    vae_path = tmp_path / "vae.pt"
+    torch.save({"vae": VAE(cfg.vae_stage.vae).state_dict(), "vae_config": dataclasses.asdict(cfg.vae_stage.vae)},
+               vae_path)
+    rng = np.random.default_rng(0)
+    low = rng.integers(0, 256, (6 * 12, 64, 64, 3), dtype=np.uint8)  # 6 clips of 12 frames, the last one held out
+    seg = np.repeat(np.arange(6), 12)
+    emb = rng.normal(size=(6, 768)).astype(np.float32)
+    rec = {"batches": [], "stop_at": None}
+    sample = LatentClipBank.sample_clips
+
+    class Stop(Exception):
+        pass
+
+    def recording(self, *a, **k):  # two draws per step: the critics' batch and the generators' batch
+        out = sample(self, *a, **k)
+        rec["batches"].append(out[0].clone())
+        if rec["stop_at"] and len(rec["batches"]) == rec["stop_at"]:
+            raise Stop  # an interrupted session: steps 1..3 are checkpointed
+        return out
+
+    monkeypatch.setattr(LatentClipBank, "sample_clips", recording)
+    cpu = torch.device("cpu")
+    torch.manual_seed(0)
+    t5.train_worldgan(cfg, vae_path, low, seg, emb, cpu, tmp_path / "a")  # one session, steps 1..6
+    full = rec["batches"]
+    assert len(full) == 12
+    rec["batches"], rec["stop_at"] = [], 7  # stops at the first draw of step 4
+    torch.manual_seed(0)
+    with pytest.raises(Stop):
+        t5.train_worldgan(cfg, vae_path, low, seg, emb, cpu, tmp_path / "b")
+    assert all(torch.equal(a, b) for a, b in zip(rec["batches"], full[:7]))
+    rec["batches"], rec["stop_at"] = [], None
+    torch.manual_seed(1)  # a new session starts from another global state; the checkpoint restores the stream
+    t5.train_worldgan(cfg, vae_path, low, seg, emb, cpu, tmp_path / "b")  # resumes at step 3: steps 4..6
+    assert len(rec["batches"]) == 6
+    assert all(torch.equal(a, b) for a, b in zip(rec["batches"], full[6:])), "the resumed batches differ"
+    # weights, optimisers and EMA come back too: the final generators match the uninterrupted run's (the time-based
+    # schedules differ by ~1e-10 relative between the two runs, hence a tolerance)
+    final_a, final_b = (torch.load(tmp_path / r / "world_gan.pt", weights_only=False) for r in "ab")
+    for k in ("E_img", "E_wm"):
+        for name, v in final_a[k].items():
+            assert torch.allclose(v.float(), final_b[k][name].float(), rtol=1e-5, atol=1e-7), (k, name)
+
+
 def test_sr_mapped_inputs_replace_degrade_only_when_asked(tmp_path, monkeypatch):
     """With an lr_map, the SR validation also scores mapped inputs (a diagnostic); training uses them only for the
     sr_mapped_prob fraction of each batch, and with sr_mapped_prob = 0 its batches are those of a run without one."""

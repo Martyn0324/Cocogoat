@@ -514,7 +514,10 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
 
         def real_frame_feats(n=5000):
             if "f" not in real_feats:
-                idx = torch.randint(len(bank), (n,), device=device)
+                # FD reference frames from their own seed: the same frames in every session. Drawn from the training
+                # stream at each session's first evaluation, they changed with every resume and shifted the batches
+                # drawn after it.
+                idx = torch.randint(len(bank), (n,), generator=torch.Generator().manual_seed(0))
                 rows = _Rows(low, train_idx)  # pixel frames from the (memory-mapped) array: the bank may hold latents
                 fs = [feat(ClipBank.to_float(torch.from_numpy(rows[idx[i:i + 250].cpu().numpy()]).to(device)
                                              .permute(0, 3, 1, 2))).cpu().numpy() for i in range(0, n, 250)]

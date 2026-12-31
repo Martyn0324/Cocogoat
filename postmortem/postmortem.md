@@ -413,6 +413,12 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
    re-drew the past frames' noise at every step. Now one sliding rollout (`slide_rollout`) serves both: one
    draw per frame, the same in every window. Inside the window it equals the cached rollout (tested), and the
    test fails if the noise is re-drawn per step.
+9. *Each Colab session scored the world-GAN's images against different reference frames* (found by a new resume
+   test; fixed, tested). The periodic image FD compares samples with 5000 training frames. They were drawn from
+   the training stream at each session's first evaluation, so after every disconnect `image_fid_256` used other
+   frames, and the extra draw shifted the batches after the resume. They now come from their own seed. The test
+   interrupts the stage after 3 of 6 steps: the resumed session draws the uninterrupted run's batches and ends
+   with its weights (models, optimisers, EMA and RNG are restored; 5 mutations caught).
 
 **Not changed: the critics' R1/R2 schedules** (likely fine; no Task 5 run has trained yet). D_img decays gamma
 30 -> 3, the schedule on which Task 4's pixel critic stayed healthy; D_lat and D_T decay 1.0 -> 0.1, the schedule
