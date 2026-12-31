@@ -454,6 +454,15 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   critic's gap rose too (+3.88 vs +2.01).
 - Both critics' weights decay in L_def, so this A/B does not say which one stalls it; the Colab logs point to the
   image critic (the latent critic did not blow up). t3/L_lat (image held, latent decayed) separates the two.
+- t3/L_lat (image critic held at 2.0, latent critic decayed 1.0 -> 0.1; otherwise L_hold's arguments), step 4000
+  (L_hold / L_def in brackets): FD vs decoded reals 860.2 (862.9 / 920.9); vs real images 1282 (1251 / 1319);
+  precision / recall vs decoded reals 0.360 / 0.123 (0.300 / 0.154; 0.295 / 0.127). From step 3000: fd_dec
+  1075 -> 926 -> 860, fd 1518 -> 1356 -> 1282. Image critic: gap +1.30, loss sum 1.90, pair spread 0.82
+  (+1.11, 1.80, 0.74 / +2.61, 2.93, 1.41). Latent critic: gap +3.80, loss sum 4.03, pair spread 1.01 (+2.01,
+  2.38, 0.57 / +3.88, 4.09, 1.01). Rule fixed ~19:05 UTC, before the result: hold D_lat/D_T at 1.0 if fd_dec
+  > 889 (L_hold + 3%) or if it improved < 1% per evaluation from step 3000 while L_hold improved >= 1%.
+  Neither, so Task 5 keeps the decaying latent schedules. The image critic's decay is what stalled L_def. Single
+  seed; the recall gap (0.123 vs 0.154) is outside the rule and unexplained.
 
 ## Task 3 GAN step cost (bench/task3_cost.py; real Task 3 configs, per sample, 2026-12-31)
 - Forward FLOPs per sample: generator 2.80 G, decoder 4.17 G (64 px, resize up-sampler), image critic 4.51 G,

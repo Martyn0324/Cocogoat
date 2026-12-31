@@ -428,12 +428,18 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
    interrupts the stage after 3 of 6 steps: the resumed session draws the uninterrupted run's batches and ends
    with its weights (models, optimisers, EMA and RNG are restored; 5 mutations caught).
 
-**Not changed: the critics' R1/R2 schedules** (likely fine; no Task 5 run has trained yet). D_img decays gamma
+**Not changed: the critics' R1/R2 schedules** (the latent part tested on the bench; no Task 5 run has trained
+yet). D_img decays gamma
 30 -> 3, the schedule on which Task 4's pixel critic stayed healthy; D_lat and D_T decay 1.0 -> 0.1, the schedule
 on which Task 3's latent critic stayed healthy. Task 3's divergence was its image critic, at gamma 0.2-0.4. On the
-latent-GAN bench, decaying both critics' weights 10x stalled training (Task 3 root cause 1). A third arm decays
-only the latent critic's weight, Task 5's D_lat and D_T schedule, to say whether that part contributes:
-running. No run has tested a temporal critic (D_T, 4-frame windows) on this schedule: in
+latent-GAN bench, decaying both critics' weights 10x stalled training (Task 3 root cause 1). A third arm (L_lat)
+decays only the latent critic's weight, Task 5's D_lat and D_T schedule, with the image critic held: at step 4000
+it matched the held arm (FD vs decoded reals 860 vs 863; vs real images 1282 vs 1251) and was still improving at
+the end of its schedule (1075, 926, 860 at steps 3000, 3500, 4000). So the image critic's decay caused the stall,
+not the latent critic's, and the rule fixed before the result keeps D_lat's and D_T's decaying schedules. The
+latent critic's gap and pair spread still rose as in the fully decayed arm (+3.80 and 1.01, against +2.01 and
+0.57 held) without costing FD by step 4000: in a longer run, watch them. No run has tested a temporal critic
+(D_T, 4-frame windows) on this schedule: in
 `worldgan/metrics.jsonl`, a rising `T/d_loss` and `T/pair_std` with `T/gap` near zero is the signature to watch
 (as in Tasks 1 and 3).
 

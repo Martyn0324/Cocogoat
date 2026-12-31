@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~20:35 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~20:40 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -122,6 +122,10 @@ running in the priority order of $S/cpu_prio.txt; one-off python processes take 
   relaunch.sh's arm loop and cpu_prio.txt (above V_crop32). ~6 h. Decision: if L_lat stalls like L_def or ends
   clearly worse than L_hold at 3500-4000, hold Task 5's gamma_lat and gamma_T at 1.0 (Task5Config fields, override
   `{"gamma_lat": [1.0, 1.0], "gamma_T": [1.0, 1.0]}`); if it tracks L_hold, keep Task 5's schedules and say so.
+  DONE (~20:28 UTC): step 4000 FD vs decoded 860.2 (hold 862.9, def 920.9), still improving (1075 -> 926 -> 860):
+  the numeric rule keeps Task 5's decaying D_lat / D_T schedules (no config change). Image critic healthy (gap
+  +1.30), latent critic drifted like L_def's (+3.80, pair spread 1.01) without costing FD. Report (Task 5's R1/R2
+  paragraph) and evidence.md (after "Task 3 R1/R2 schedule A/B") updated.
 - t3/V_resize: DONE (stopped at step 2000): psnr 23.04 lpips 0.104 fd 134 (floor 123), seams c4 [0.98, 0.901]
   vs V0 at 2000: 22.03, 0.126, 209, [1.141, 1.308]. Decision made and implemented (c01429d):
   up="resize" in Task 3 `_vae_stage_defaults()` and Task 5 `_vae_stage()` and their smoke configs; VAEConfig
@@ -273,8 +277,8 @@ phase does not pay for cost alone; it would need better quality per step than C0
 Orchestrator changed at 20:27 UTC, before any arm started: F1/F2 also wait for the markers $S/dec/C.done and
 $S/dec/GRN.done (written when those arms end, whatever the outcome), so the two ~4-5 GB latent-GAN arms never
 overlap the VAE arms; an arm stopped by the OOM killer (rc 137) restarts from its resume.pt, up to 3 times.
-Schedule ($S/dec/orch.sh, idempotent, logs $S/dec/orch.log): C0 -> C1 -> C2 and GRN start when L_lat ends
-(~20:40); F1 and F2 when the Task 5 A/B ends (~00:30), for memory (13.35 GiB limit: latent-GAN arms peak at
+Schedule ($S/dec/orch.sh, idempotent, logs $S/dec/orch.log): C0 and GRN started 20:28-20:29 UTC (L_lat ended);
+C1 and C2 follow C0; F1 and F2 when the Task 5 A/B ends (~00:30) and C2 and GRN are done, for memory (13.35 GiB limit: latent-GAN arms peak at
 ~4-4.5 GB, A/B arms ~3-4 GB, VAE-bench arms ~2 GB). Outputs $S/dec/<arm>/log.jsonl.
 
 ## User's direction for the world model (~20:25 UTC; recorded as proposal 5 in the report's "Control")
@@ -293,9 +297,9 @@ restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced a
   compare the source's shape or mtime.
 
 ## Next steps
-1. When results land, fill the "running" items in postmortem.md: L_lat (Task 5's latent-critic schedule,
-   ~20:30 UTC) and the Task 5 rehearsal (~20:30 UTC). (Done: pan proxy, L_hold vs L_def, V_crop32, seams A/B,
-   Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res.)
+1. When results land, fill the "running" items in postmortem.md: the Task 5 cap A/B (~00:30 UTC; root cause 10,
+   draft in $S/t5r_drafts.md) and the decoder experiments E1-E3. (Done: pan proxy, L_hold vs L_def, L_lat,
+   V_crop32, seams A/B, Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res.)
 2. Optional benches (CPU-cheap first): SR with a 1x1 conv before the last pixel shuffle (sr_bench; -24% SR
    FLOPs, quality unknown).
 3. Full pytest before the final commit.
