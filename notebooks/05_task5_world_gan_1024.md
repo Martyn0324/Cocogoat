@@ -64,3 +64,13 @@ also scores the VAE's round trips of held-out frames (`lpips_sr_mapped` vs `lpip
 `sr/metrics.jsonl`), which measures that gap. Cell 8 is an optional A/B, off by default: a second SR stage
 trained half on those round trips (`sr_mapped_prob = 0.5`, experimental) with its own final evaluation, reusing
 the VAE and world GAN. Details: `postmortem/postmortem.md`, Task 5 and the Task 5 review.
+
+On a small CPU rehearsal of this stage (coloured Moving MNIST, the first time this world model trained), the
+world model did not learn the digits' motion: with the critics in charge its frames kept texture but not the
+dynamics, and with their gradient capped (`wm_adv_cap`, tested, off by default, not recommended) its
+predictions shrank toward the mean latent and faded to black (post-mortem, Task 5 root cause 10; still under
+investigation). Beating copy-last-frame in latent MSE does not show learned motion: in these normalised latents,
+shrinking the last frame toward the mean beats copy at every horizon. So in `worldgan/metrics.jsonl` compare
+`wm_latent_mse` with `shrunk_copy_latent_mse` (the last frame times a factor fitted on training clips) and
+`zero_latent_mse` (the mean), and check `wm_latent_energy` (near 1 = predictions keep the real frames' energy,
+near 0 = fading to the mean). The log line shows `wm_latent_energy_t8`.

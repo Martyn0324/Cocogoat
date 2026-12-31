@@ -187,7 +187,10 @@ Over training, the window's t+1 error after 42 frames fell from 0.0198 (step 250
 improved. That is the Colab curve's shape: worse than copy early, never recovering. So, in the regime that
 Shelter is in, the position bug alone turns a model that beats copy by a third into one that loses to it. One
 difference: on Colab the long rollouts stayed near the mean (0.23-0.25 against copy's 0.27) instead of
-diverging, so how much the untrained positions hurt long rollouts depends on the model. This proxy does not
+diverging, so how much the untrained positions hurt long rollouts depends on the model. (Estimate, not measured:
+Task 2's latents are normalised, so if they have unit variance there, the last frame shrunk toward the mean by its
+best factor would score ~0.25 at copy's 0.27: those rollouts did about what shrinking does. Shrinking cannot
+explain the t+1 gain: at copy's ~0.020 the best shrunken copy would score ~0.0199. Task 5 root cause 10.) This proxy does not
 memorise (the validation-chosen checkpoint is barely better than the final one). Shelter's 19M-parameter model
 does, which is why the dropout and the validation choice below come with the fix.
 
