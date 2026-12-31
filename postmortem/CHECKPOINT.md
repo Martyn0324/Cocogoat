@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~22:35 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~22:50 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -237,6 +237,31 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   frames. If the final eval confirms (5) failing for both: report it, no claim, and investigate why the world
   model fades at this scale (candidates: training length; Adam beta1 = 0 inherited from GAN settings for a
   regression target; sub-cell motion in 8x8 f8 latents). Design and criteria to be written here before launch.
+
+  CONFOUND FOUND ~22:40 UTC (bench/t5_mse_only.py smoke test, step 0, where the prediction equals copying exactly):
+  the rehearsal VAE's reconstructions are much dimmer than the real frames (some strokes vanish), and the
+  stage's rollout grid shows real context frames next to DECODED predictions. So part of the "fade to black" read
+  from the A/B grids is the VAE, present even for a perfect copy; only darkening across horizons can be the world
+  model's. The frame KID also compares decoded predictions with real pixel frames, so the VAE's gap is in both
+  arms' KID. The A/B criteria stay as fixed; their report will add, labelled post hoc, the fading ratio below
+  for each arm's final EMA world model (t5_mse_only.py --init_ckpt <run>/worldgan/ckpt/latest.pt --steps 0).
+  E4, fading/dynamics investigation, criteria fixed ~22:50 UTC before any E4 result. Launch after the A/B ends,
+  if its final grids or post-hoc fading show the world model failing to continue motion. Bench:
+  bench/t5_mse_only.py (the rehearsal's VAE, data, world model, Task 5's optimiser and schedules; MSE terms
+  only), --run $S/t5r/run --mnist $S/data/mnist --steps 6000 --pace 1.667e-4 (schedules end at 6000)
+  --horizon 8 --grid_every 1000; 1 thread. Logs every 100 steps: held-out latent MSE t1..t8 vs copy (40 clips),
+  and "fade" = mean brightness of decoded predictions / of decoded real frames at t1, t4, t8 (copy ~0.94-0.99;
+  1.0 = no fading). Grids: real / decoded real / decoded prediction rows. Arms: M0 --beta1 0 (Task 5's
+  setting) and M9 --beta1 0.9 (one change). Readings:
+  - H-opt (momentum-free Adam slows learning the dynamics): supported if M9's t4 MSE <= 0.85x M0's at each of
+    steps 2000, 4000, 6000 AND M9's fade_t4 >= M0's - 0.05 at 6000 (not bought by more fading); refuted if
+    M9/M0 t4 MSE is within 0.95-1.05 at all three; else inconclusive.
+  - H-len (the A/B's ~2700 steps were too short): M0's t4 MSE falls >= 5% from step 4000 to 6000 -> still
+    learning; < 2% -> plateau at this scale.
+  - Fading: a model "fades" if fade_t8 < 0.7. Reported for M0, M9 and (post hoc) the A/B's two arms.
+  Predictions: M9 lower MSE than M0 (H-opt supported); M0 still learning at 6000. Order: the two post-hoc A/B
+  evaluations, then M0 and M9 (in parallel only if F1 + F2 + 2 x ~2 GiB stays under ~12 GiB; else one after
+  the other).
 
 ## Decoder experiments (user back ~19:20 UTC; decoder = main image-quality bottleneck, user ~19:45)
 User's side conversation ("VAE crop explanation") asked: (1) what Task 3's critics see as real and whether they

@@ -5,6 +5,12 @@ beta1 = 0, the stage's lr and beta2 schedules at the rehearsal's pace) and gradi
 stage, with no critic: loss = rollout MSE + context MSE. Every 100 steps it prints the held-out latent MSE per
 rollout step (the first ctx + roll frames of each held-out clip) next to copying the last context frame. Used for
 Task 5 root cause 10 (postmortem.md): can this world model leave "copy the last frame" without the critics?
+Options for the fading investigation (E4 in CHECKPOINT.md): --beta1 (Task 5 uses Adam with beta1 = 0),
+--horizon (held-out rollout length, sliding window past the trained positions as in Task 5's evaluation) and
+--grid_every (rollout grids, 3 rows per clip: real frames, decoded real frames, decoded context + decoded
+prediction; the rehearsal VAE's reconstructions are dim, so compare rows 2 and 3, not 1 and 3). Each
+evaluation also logs "fade": the mean brightness of the decoded
+predicted frames over that of the decoded real frames at horizons 1, 4 and the last (1.0 = no fading, 0 = black).
 
 Usage (repo root): PYTHONPATH=. python postmortem/bench/t5_mse_only.py --run DIR --mnist DIR --out FILE.json"""
 from __future__ import annotations
@@ -27,7 +33,7 @@ from cocogoat.models.vae import load_vae  # noqa: E402
 from cocogoat.models.world import WorldModel  # noqa: E402
 from cocogoat.tasks.task4_hires import perturb  # noqa: E402
 from cocogoat.train.adversarial import make_adam  # noqa: E402
-from cocogoat.train.utils import cosine_interp, set_optimizer_hparams  # noqa: E402
+from cocogoat.train.utils import cosine_interp, save_grid, set_optimizer_hparams  # noqa: E402
 
 
 def main():
@@ -41,6 +47,12 @@ def main():
     ap.add_argument("--train_clips", type=int, default=360)
     ap.add_argument("--hold", type=int, default=40)
     ap.add_argument("--frames", type=int, default=24)
+    ap.add_argument("--beta1", type=float, default=0.0, help="Adam beta1 (Task 5's world-GAN stage uses 0)")
+    ap.add_argument("--horizon", type=int, default=0, help="held-out rollout steps (0 = the training roll)")
+    ap.add_argument("--grid_every", type=int, default=0, help="save a rollout grid every N steps (0 = never)")
+    ap.add_argument("--init_ckpt", default=None,
+                    help="start from a world-GAN stage checkpoint's world model (with --steps 0: evaluate it only)")
+    ap.add_argument("--init_key", default="E_wm", help="E_wm (the EMA the stage evaluates) or G_wm")
     a = ap.parse_args()
     torch.set_num_threads(1)
     torch.manual_seed(0)
@@ -53,30 +65,56 @@ def main():
     train = seg < a.train_clips
     bank = LatentClipBank(t5._Rows(low, np.flatnonzero(train)), seg[train], vae.encode_normalized, dev)
     T = cfg.ctx + cfg.roll
+    H = a.horizon or cfg.roll
     cfg.wm.latent_channels, cfg.wm.latent_size, cfg.wm.max_frames = lc, ls, T - 1
     G_wm = WorldModel(cfg.wm)
+    if a.init_ckpt:
+        G_wm.load_state_dict(torch.load(a.init_ckpt, map_location="cpu", weights_only=False)[a.init_key])
     emb_t = torch.from_numpy(emb)
     held = range(a.train_clips, a.train_clips + a.hold)
-    hold_idx = np.concatenate([np.flatnonzero(seg == s)[:T] for s in held])
+    L = cfg.ctx + max(H, cfg.roll)
+    hold_idx = np.concatenate([np.flatnonzero(seg == s)[:L] for s in held])
     with torch.no_grad():
         x = ClipBank.to_float(torch.from_numpy(low[hold_idx]).permute(0, 3, 1, 2))
-        zh = vae.encode_normalized(x).float().view(a.hold, T, lc, ls, ls)
+        zh = vae.encode_normalized(x).float().view(a.hold, L, lc, ls, ls)
+        xh = x.view(a.hold, L, *x.shape[1:])
     ch = F.normalize(emb_t[torch.tensor(list(held))], dim=-1)
-    copy = [(zh[:, cfg.ctx - 1] - zh[:, cfg.ctx + k]).square().mean().item() for k in range(cfg.roll)]
+    copy = [(zh[:, cfg.ctx - 1] - zh[:, cfg.ctx + k]).square().mean().item() for k in range(H)]
+    fade_k = sorted({0, min(3, H - 1), H - 1})
+
+    def bright(z):  # mean brightness in [0, 1] of the decoded frames
+        return float(((vae.decode_normalized(z).float().clamp(-1, 1) + 1) / 2).mean())
+
+    with torch.no_grad():
+        real_bright = {k: bright(zh[:, cfg.ctx + k]) for k in fade_k}
     copy_ctx = (zh[:, :cfg.ctx - 1] - zh[:, 1:cfg.ctx]).square().mean().item()
-    opt = make_adam(G_wm.parameters(), cfg.lr[0], cfg.beta2[0])
+    opt = make_adam(G_wm.parameters(), cfg.lr[0], cfg.beta2[0], beta1=a.beta1)
     rows, t0 = [], time.time()
     for step in range(a.steps + 1):
         if step % 100 == 0:
             G_wm.eval()
             with torch.no_grad():
                 preds, ctxp = G_wm.rollout_cached(zh[:, :cfg.ctx], cfg.roll, ch, return_context=True)
+                if H != cfg.roll:  # past the trained positions: the sliding window of Task 5's evaluation
+                    preds = t5.slide_rollout(G_wm, zh[:, :cfg.ctx], H, ch)
+                fade = {f"t{k + 1}": round(bright(preds[:, k]) / real_bright[k], 4) for k in fade_k}
+                if a.grid_every and step % a.grid_every == 0:
+                    nr = min(4, a.hold)
+                    pd = vae.decode_normalized(preds[:nr].flatten(0, 1)).float().clamp(-1, 1)
+                    pd = pd.view(nr, H, *pd.shape[1:])
+                    rd_ = vae.decode_normalized(zh[:nr, :cfg.ctx + H].flatten(0, 1)).float().clamp(-1, 1)
+                    rd_ = rd_.view(nr, cfg.ctx + H, *rd_.shape[1:])
+                    rows_g = []
+                    for i in range(nr):  # real frames; decoded real frames; decoded context + decoded prediction
+                        rows_g += [xh[i, :cfg.ctx + H], rd_[i], torch.cat([rd_[i, :cfg.ctx], pd[i]])]
+                    save_grid(torch.cat(rows_g), Path(a.out).parent
+                              / f"{Path(a.out).stem}_rollout_{step:05d}.png", nrow=cfg.ctx + H)
             G_wm.train()
             r = {"step": step,
                  "hold_wm": [(preds[:, k].float() - zh[:, cfg.ctx + k]).square().mean().item()
-                             for k in range(cfg.roll)],
+                             for k in range(H)],
                  "hold_copy": copy, "hold_ctx": (ctxp.float() - zh[:, 1:cfg.ctx]).square().mean().item(),
-                 "hold_copy_ctx": copy_ctx, "sec": time.time() - t0}
+                 "hold_copy_ctx": copy_ctx, "fade": fade, "sec": time.time() - t0}
             rows.append(r)
             print(json.dumps(r), flush=True)
             Path(a.out).write_text(json.dumps(rows))
