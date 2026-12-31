@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~10:15 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~10:40 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -51,7 +51,12 @@ ICLR 2023, arXiv 2203.06026: Inception FID moves with ImageNet class statistics,
 first Task 4 end-to-end test (`test_task4_smoke_run_scores_its_images_in_a_second_feature_space`); run-plan step 5
 gets a baseline eval of the existing Task 4 checkpoints (rename eval -> eval_run1 first).
 transformers 5.27.1 is now installed in the venv (the real CLIP B/32 path was checked on CPU).
-Full suite after the CLIP-space commit: 71 passed (196 s, OMP_NUM_THREADS=1). Run tests with
+e173da5 `task2_world.vae_backward` (used by train_vae, i.e. the VAE stages of Tasks 2/3/5): the adaptive weight
+no longer re-runs the backward passes through LPIPS-VGG and the critic; same weight and gradients (test), critic-phase
+step 469.3 -> 425.4 GFLOP per 256 px image; vae_cost.py now counts the adaptive weight (the earlier "critic adds
+~10% of FLOPs" was wrong: +21.6% as Colab ran it, +10.2% now). bench/vae_bench.py deliberately still uses
+adaptive_weight (running arms share V0's code).
+Full suite after e173da5: 72 passed (188 s, OMP_NUM_THREADS=1). Run tests with
 OMP_NUM_THREADS=1 while benches run: with default threads one smoke test took 155 s instead of 12 s.
 
 ## Running jobs ($S = /tmp/claude-0/s/896917236125/scratchpad; the scratchpad survived one worker restart)
