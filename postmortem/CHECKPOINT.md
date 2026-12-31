@@ -172,6 +172,22 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   near 0, or a gap that keeps growing while d_loss -> 0); (5) rollout grids continue the digits' motion and the
   image grids show digit-like shapes. A failure of any one gets a root-cause investigation before any claim.
   L_lat interim (step 1500): FD 2099 vs hold 2177 / def 2123; FD vs decoded 1580 vs 1662 / 1604 (tracks hold).
+  RESULT so far (criterion 2 failing): the world model stays at "copy the last frame" (eval t+1 0.361 / 0.392
+  vs copy 0.379 at steps 373 / 698; train wm_mse_ctx flat ~0.38). Root-cause evidence: $S/../t5r_grad.py on the
+  step-373 checkpoint: the critics' gradient on G_wm is ~3x the MSE's (D_lat 2.6-4.2, D_T 3.8-4.6 vs MSE
+  1.2-1.5) and D_T's points against it (cosine -0.36..-0.39); Adam has beta1 = 0, so each step follows the
+  current dominant gradient. Control $S/t5r_ctrl (t5r_mseonly.py: same WM, data, Adam, schedules, clip; MSE +
+  context MSE only, 1 thread): held-out t+1 / t+4 0.317 / 0.824 at step 100 and 0.288 / 0.760 at step 200 vs
+  copy 0.365 / 1.253. Fix candidate: wm_adv_cap (commit 0788b9a, off by default, tested).
+- t5r_cap/run: the A/B arm, the rehearsal's world-GAN stage with --override '{"wm_adv_cap": 1.0}' on the same
+  VAE (copied), 3 threads like the control. $S/t5rcap_watch.sh starts it when $S/t5r/run/worldgan/DONE appears
+  (~20:15-20:30 UTC; log $S/t5r_cap/run.txt; relaunch.sh restarts the watcher). Pass criteria, fixed at 18:45
+  UTC before any result of this arm: (a) the control's criteria (1), (3), (4), (5); (b) final eval:
+  wm_latent_mse below copy_latent_mse at every horizon step 1..8, and below the control's at steps 1 and 8;
+  (c) frame KID at t8 (wm_frame_kid_t8) no worse than the control's final value by more than 10%; (d) image FD
+  (image_fid_256) no worse than the control's final value by more than 10% (the cap changes only the world
+  model's gradients). Pass (b)-(d) -> recommend wm_adv_cap 1.0 for Colab (default on, with a test); fail (c) or
+  (d) -> report the trade-off and keep it off by default; fail (b) -> back to root-cause investigation.
 
 ## Noted, not acted on
 - data/images.py load_array_images caches `<stem>_u8.npy` by file name only (local and Drive caches): a dataset
