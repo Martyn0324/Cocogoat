@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~10:40 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~10:45 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -56,7 +56,11 @@ no longer re-runs the backward passes through LPIPS-VGG and the critic; same wei
 step 469.3 -> 425.4 GFLOP per 256 px image; vae_cost.py now counts the adaptive weight (the earlier "critic adds
 ~10% of FLOPs" was wrong: +21.6% as Colab ran it, +10.2% now). bench/vae_bench.py deliberately still uses
 adaptive_weight (running arms share V0's code).
-Full suite after e173da5: 72 passed (188 s, OMP_NUM_THREADS=1). Run tests with
+dd712f4 vae_cost.py --task 3: Task 3's VAE critic phase was +56% FLOPs (+41% with vae_backward); Colab's step time doubled.
+2e1bc7f Task2Config.vae_profile_steps (default 0): torch.profiler tables profile_critic_off/on.txt in the VAE folder
+(StepProfiler in tasks/common.py; skips 8 steps per phase). Task 5 notebook explains the override. The profiler
+leaves one Kineto thread, hence a new fork warning in the suite (harmless).
+Full suite after 2e1bc7f: 74 passed (203 s, OMP_NUM_THREADS=1). Run tests with
 OMP_NUM_THREADS=1 while benches run: with default threads one smoke test took 155 s instead of 12 s.
 
 ## Running jobs ($S = /tmp/claude-0/s/896917236125/scratchpad; the scratchpad survived one worker restart)
