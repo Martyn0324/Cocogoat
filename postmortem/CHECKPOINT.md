@@ -1,8 +1,9 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~12:20 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~12:00 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
-(raw numbers). `postmortem_draft.md` is the superseded draft (delete it once postmortem.md is final).
+(raw numbers). The superseded draft `postmortem_draft.md` was removed (every claim checked against the report
+and evidence.md first; it is in the git history).
 `bench/` = CPU test benches.
 
 ## Request being worked on (user asleep; full autonomy granted 2026-12-31 ~06:35 UTC)
@@ -125,7 +126,7 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
    (Done: seams A/B -> resize; Task 1 C_ctrl vs C_trans -> transition ported, on in the notebook.)
 2. Optional benches (CPU-cheap first): SR with a 1x1 conv before the last pixel shuffle (sr_bench; -24% SR
    FLOPs, quality unknown); VAE crop training at equal compute (needs a crop option in train_vae).
-3. Full pytest before the final commit; delete postmortem_draft.md once the report is final.
+3. Full pytest before the final commit.
 4. Memory: the benches hold ~2.8 GB (each latent-GAN bench), ~1.8 GB (VAE bench), ~1.4 GB (pan), ~1.5 GB (GAN
    bench); keep the total under ~12 GB before starting anything else (pytest adds ~1.5 GB).
 
