@@ -657,19 +657,27 @@ def test_an_incompatible_checkpoint_is_archived_without_loading_any_of_it(tmp_pa
     assert all(torch.equal(v, old.state_dict()[k]) for k, v in same.state_dict().items())
 
 
-def test_vae_stage_starts_over_when_its_checkpoint_has_another_decoder(tmp_path):
+@pytest.mark.parametrize("change", ["decoder", "crop"])
+def test_vae_stage_starts_over_when_its_checkpoint_has_another_architecture(tmp_path, change):
+    """A VAE stage interrupted under the old settings, resumed after the post-mortem's changes (resize decoder;
+    crop training, whose critic is built at the crop size): the checkpoint is archived and the stage starts over."""
     import cocogoat.tasks.task2_world as t2
 
     cfg = t2.smoke_config(t2.Task2Config())
     cfg.run_root, cfg.dataset, cfg.device, cfg.stage = str(tmp_path), "mmnist", "cpu", "vae"
-    t2.run(cfg)  # Task 2's sub-pixel decoder
+    t2.run(cfg)  # Task 2's sub-pixel decoder, whole frames
     (latest,) = tmp_path.rglob("ckpt/latest.pt")
     vae_dir = latest.parent.parent
     (vae_dir / "DONE").unlink()  # as if the stage had been interrupted
-    cfg.vae.up = "resize"
+    if change == "decoder":
+        cfg.vae.up = "resize"
+    else:
+        cfg.vae_crop = cfg.resolution // 2
     t2.run(cfg)
     assert list((vae_dir / "ckpt").glob("incompatible_*.pt"))
-    assert torch.load(vae_dir / "vae.pt", weights_only=False)["vae_config"]["up"] == "resize"
+    if change == "decoder":
+        assert torch.load(vae_dir / "vae.pt", weights_only=False)["vae_config"]["up"] == "resize"
+    assert torch.load(vae_dir / "ckpt" / "latest.pt", weights_only=False)["step"] > 0  # the new run's own steps
     assert (vae_dir / "DONE").exists()
 
 
