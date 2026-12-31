@@ -263,6 +263,15 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
    `hr[hr_train]`: 8,550 frames at 1024 px, 25 GiB of host RAM, before moving them to the GPU in chunks. Whether
    that fits depends on the Colab runtime's RAM, which this report does not know. Fixed: a lazy row view, so the
    GPU bank is filled chunk by chunk from the memory map, with the same frames (tested).
+8. *A mismatch this post-mortem introduced, now fixed* (tested; its effect on a trained model is unknown). The
+   world model takes 16 noise channels per token. The original training rollout re-ran the model on the
+   growing sequence and drew fresh noise for every frame at every step, as generation does. The key/value-cached
+   training rollout (c9360f6) draws each frame's noise once and keeps it, so in training the model sees, next to
+   each past frame, the noise that produced the frame after it, and could learn to read that past choice (a
+   motion direction, say) to continue it. Evaluation horizons past the 7-frame window and `generate()` still
+   re-drew the past frames' noise at every step. Now one sliding rollout (`slide_rollout`) serves both: one
+   draw per frame, the same in every window. Inside the window it equals the cached rollout (tested), and the
+   test fails if the noise is re-drawn per step.
 
 **Not changed: the critics' R1/R2 schedules** (likely fine; no Task 5 run has trained yet). D_img decays gamma
 30 -> 3, the schedule on which Task 4's pixel critic stayed healthy; D_lat and D_T decay 1.0 -> 0.1, the schedule

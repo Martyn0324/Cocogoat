@@ -242,6 +242,26 @@ class _Rows:
         return a if dtype is None else a.astype(dtype)
 
 
+def slide_rollout(g_wm, ctx_z: torch.Tensor, steps: int, c: torch.Tensor | None,
+                  noise: torch.Tensor | None = None) -> torch.Tensor:
+    """Autoregressive prediction of ``steps`` latents, re-running the model on the last max_frames frames (a sliding
+    window, so any length). Frame j's noise tokens are ``noise[:, j]`` in every window it appears in: one draw per
+    frame (made here when ``noise`` is None), as in the key/value-cached training rollout, which draws each frame's
+    noise once and keeps it. Re-drawing the past frames' noise at every step, as the evaluation and generation
+    loops did, would hand the model a past whose noise no longer matches the frames it produced."""
+    w = g_wm.cfg.max_frames
+    if noise is None and g_wm.cfg.noise_dim:
+        noise = torch.randn(ctx_z.shape[0], ctx_z.shape[1] + steps - 1, g_wm.n_tokens, g_wm.cfg.noise_dim,
+                            device=ctx_z.device)
+    seq, preds = ctx_z, []
+    for _ in range(steps):
+        s = max(0, seq.shape[1] - w)
+        nxt = g_wm(seq[:, s:], c, noise=None if noise is None else noise[:, s:seq.shape[1]])[:, -1:].float()
+        preds.append(nxt)
+        seq = torch.cat([seq, nxt], dim=1)
+    return torch.cat(preds, dim=1)
+
+
 def context_mse(extra: dict) -> torch.Tensor:
     """MSE of the world model's teacher-forced predictions inside the real context (outputs 0..ctx-2).
 
@@ -417,12 +437,8 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                 seq = torch.cat([ctx_z, preds.float()], dim=1)
                 return (preds.float(), seq, ctx_preds.float()) if return_context else (preds.float(), seq)
             assert not return_context, "context predictions need the cached (non-sliding) rollout"
-            seq, preds = ctx_z, []
-            for _ in range(steps):
-                nxt = g_wm(seq[:, -cfg.wm.max_frames:], c)[:, -1:].float()
-                preds.append(nxt)
-                seq = torch.cat([seq, nxt], dim=1)
-            return torch.cat(preds, dim=1), seq
+            preds = slide_rollout(g_wm, ctx_z, steps, c)  # evaluation horizons past the window
+            return preds, torch.cat([ctx_z, preds], dim=1)
 
         def windows(seq):  # (B,T,C,h,w) -> (B*roll, window*C, h, w) for windows ending at predicted positions
             w = cfg.window
@@ -663,12 +679,8 @@ class WorldGANSystem:
         z0 = self.first_latents(c) if first_latent is None else first_latent
         if frames <= 1 or not world_model:
             return self.render(z0, hires)
-        seq = z0[:, None]
-        w = self.G_wm.cfg.max_frames
-        while seq.shape[1] < frames:
-            with autocast(self.device, self.amp):
-                nxt = self.G_wm(seq[:, -w:], c)[:, -1:].float()
-            seq = torch.cat([seq, nxt], dim=1)
+        with autocast(self.device, self.amp):
+            seq = torch.cat([z0[:, None], slide_rollout(self.G_wm, z0[:, None], frames - 1, c)], dim=1)
         out = [self.render(seq[:, t], hires) for t in range(frames)]
         return torch.stack(out, dim=1)
 

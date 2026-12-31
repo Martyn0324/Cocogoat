@@ -770,3 +770,42 @@ def test_vae_crop_training_feeds_crops_to_the_vae_and_its_critic(tmp_path, monke
     t2.run(cfg)
     assert seen["vae"] == {(32, 32)} and seen["D"] == {(32, 32)}, seen
     assert list(tmp_path.rglob("vae.pt"))  # the stage finished and saved the VAE
+
+
+def test_task5_sliding_rollout_keeps_each_frames_noise_like_the_cached_training_rollout():
+    """Training rolls out with the key/value cache: each frame's noise tokens are drawn once and kept. Evaluation
+    and generation slide a max_frames window and re-run the model on it; they must give every frame the same
+    noise in every window it appears in (the training semantics), not a fresh draw per step."""
+    import cocogoat.tasks.task5_world_gan as t5
+
+    torch.manual_seed(0)
+    wm = WorldModel(WorldModelConfig(latent_channels=4, latent_size=4, patch=2, dim=32, depth=2, heads=2,
+                                     max_frames=7, cond_dim=8, noise_dim=4))
+    with torch.no_grad():  # off the zero-initialised head and gates
+        for p in wm.parameters():
+            p.add_(torch.randn_like(p) * 0.1)
+    wm.eval()
+    ctx, c = torch.randn(2, 4, 4, 4, 4), torch.randn(2, 8)
+    with torch.no_grad():
+        torch.manual_seed(1)
+        noise = torch.randn(2, 4 + 3 - 1, wm.n_tokens, 4)
+        ref = wm.rollout_cached(ctx, 3, c, noise)
+        out = t5.slide_rollout(wm, ctx, 3, c, noise=noise)  # fits the window: must equal the cached rollout
+    assert torch.allclose(out, ref, atol=1e-5), float((out - ref).abs().max())
+
+    calls = []  # past the window: record which noise each frame gets in each call
+    fwd = wm.forward
+    wm.forward = lambda z, cond=None, noise=None, **k: (calls.append(noise), fwd(z, cond, noise=noise, **k))[1]
+    with torch.no_grad():
+        t5.slide_rollout(wm, ctx, 10, c)
+    starts = [max(0, 4 + k - 7) for k in range(10)]  # step k: the window ends at frame 4 + k - 1
+    assert len(calls) == len(starts)
+    seen = {}
+    for s, nz in zip(starts, calls):
+        assert nz is not None
+        for j in range(nz.shape[1]):
+            frame = s + j
+            if frame in seen:
+                assert torch.equal(seen[frame], nz[:, j]), f"frame {frame} got a new noise draw"
+            seen[frame] = nz[:, j]
+    assert max(starts) > 0 and len(seen) == 4 + 10 - 1
