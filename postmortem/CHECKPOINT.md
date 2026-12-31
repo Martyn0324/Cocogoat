@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~08:20 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~09:10 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -25,7 +25,12 @@ versions before using an API. Never commit Drive IDs, personal paths or dataset 
 `WorldModel.forward_cached/rollout_cached`; c9360f6 Task 5 context loss (`context_mse`), cached training rollouts
 (Task 2, Task 5), `LatentClipBank` (`Task5Config.precompute_latents`), Task 5 smoke test; dd3b977 Task 5 review,
 Task 2 position table, notebooks, README, wm_pan_bench resume; acc0421 activation memory with the KV cache
-(bench/t5_mem.py: 0.43 GiB per clip with checkpointing, 1.68 without). Full suite: 62 passed (105 s, 2 threads).
+(bench/t5_mem.py: 0.43 GiB per clip with checkpointing, 1.68 without); 8a2ffa7 weak points, variable-context
+bench (negative); db21100 `Task5Config.vae_chunk` (evaluation VAE calls in chunks: the 3072-frame call would need
+~340 GiB); run-plan folder rules; SR stage reads its frames through a lazy `_Rows` view (no 25 GiB host copy);
+notebooks 01/03/05 default to new run folders (task1_v3, task3_v2, task5_v2); 9c835fd `Task2Config.vae_crop`
+(crop training, default off) + `bench/vae_cost.py` (256 px VAE step: VAE 71% of FLOPs, LPIPS 13%, EQ 7%,
+critic 9%). Full suite after 9c835fd: 65 passed (119 s, 2 threads).
 
 ## Running jobs ($S = /tmp/claude-0/s/896917236125/scratchpad; the scratchpad survived one worker restart)
 After a worker restart (all background jobs die), run `cd $S && setsid nohup ./relaunch.sh > relaunch.log 2>&1
@@ -38,11 +43,17 @@ running in the priority order of $S/cpu_prio.txt; one-off python processes take 
   t3/V_resize_s1000 / _s2000, runs seam_check (log $S/vres_orch.log), then kills the run. Baseline V0
   (subpixel): step 1000 psnr 20.43 lpips 0.187 fd 463, seams c4 [0.997, 1.327]; step 2000 psnr 22.03 lpips
   0.126 fd 209, seams c4 [1.141, 1.308].
-- pan/A65 (wm_pan_bench --max_frames 65, 3000 steps, ~1.8 s/step): Task 2 proxy with a strong copy baseline.
-  Step 250: val 0.0180 (copy 0.0203), test c42 win 0.0198 / abs 0.0208 (copy 0.0223).
-- t1/C_ctrl (gan_bench --classes 100, 4000 steps; resumes at 3000; lowest priority, paused until a slot frees);
+- pan/A65 (wm_pan_bench --max_frames 65, 3000 steps, ~2.1 s/step): Task 2 proxy with a strong copy baseline.
+  Step 250: val 0.0180 (copy 0.0203), test c42 win 0.0198 / abs 0.0208 (copy 0.0223). Step 1000: val 0.0150,
+  win 0.0167 / abs 0.0194 (copy 0.0223).
+- t1/C_ctrl (gan_bench --classes 100, 4000 steps; resumes at 3000; paused until a slot frees);
   t1_chain.sh starts t1/C_trans (--transition 0.1 0.3) when C_ctrl ends. Compare: `python bench/show.py
   "$S/t1/C_*/log.jsonl"`.
+- t3/V_crop32 (vae_bench, V0's args + `--crop 32 --steps 12000 --eval_every 1000`): started by $S/vcrop_watch.sh
+  once V_resize has stopped (memory), snapshots steps 4000/8000 into t3/V_crop32_s4000/_s8000 with seam_check
+  (log $S/vcrop_orch.log), stops it at 8000. Compare at equal compute and schedule progress: crop step 4000 vs
+  V0 step 1000, crop 8000 vs V0 2000 (V0 numbers above). If crops match or beat V0, set `vae_crop` for Task 5
+  (128) and say so in the report (Task 5 review, "Image quality" item 2); if not, say that.
 Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 1000, t5ctx (4 runs).
 
 ## Next steps
@@ -53,6 +64,8 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
 2. Optional benches (CPU-cheap first): SR with a 1x1 conv before the last pixel shuffle (sr_bench; -24% SR
    FLOPs, quality unknown); VAE crop training at equal compute (needs a crop option in train_vae).
 3. Full pytest before the final commit; delete postmortem_draft.md once the report is final.
+4. Memory: the benches hold ~2.8 GB (each latent-GAN bench), ~1.8 GB (VAE bench), ~1.4 GB (pan), ~1.5 GB (GAN
+   bench); keep the total under ~12 GB before starting anything else (pytest adds ~1.5 GB).
 
 ## Bench operation notes
 - venv: /root/cocovenv/bin/python (torch 2.16.0+cpu). 4 cores, 13.35 GiB cgroup limit (the OOM killer takes the
