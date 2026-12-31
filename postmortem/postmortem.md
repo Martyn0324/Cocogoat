@@ -252,6 +252,10 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
    the smoke test checks every VAE call of the stage (it fails on the old code with a 36-frame call). Also fixed
    there: the generated images' Inception features were computed under bf16 autocast while the real frames'
    were fp32; both are fp32 now, as in the other tasks.
+7. *The SR stage copied all its training frames into host memory first* (a risk, not a measured failure). It took
+   `hr[hr_train]`: 8,550 frames at 1024 px, 25 GiB of host RAM, before moving them to the GPU in chunks. Whether
+   that fits depends on the Colab runtime's RAM, which this report does not know. Fixed: a lazy row view, so the
+   GPU bank is filled chunk by chunk from the memory map, with the same frames (tested).
 
 **Not changed: the critics' R1/R2 schedules** (likely fine; no Task 5 run has trained yet). D_img decays gamma
 30 -> 3, the schedule on which Task 4's pixel critic stayed healthy; D_lat and D_T decay 1.0 -> 0.1, the schedule

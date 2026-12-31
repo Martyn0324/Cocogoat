@@ -705,3 +705,36 @@ def test_task5_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
     final = json.loads((run / "eval" / "final_metrics.json").read_text())
     assert math.isfinite(final["image_fid_1024"]) and "video_mean_abs_frame_diff_256" in final
     assert list((run / "eval" / "videos").glob("*.mp4"))
+
+
+def test_task5_row_view_fills_the_sr_bank_chunk_by_chunk():
+    """Task 5's SR stage took hr[hr_train]: a full host copy of the training frames (25 GiB at 1024 px for the
+    full dataset) before to_device_nchw copied them to the GPU in chunks. A lazy row view keeps the same frames
+    (and leaves out the unwritten -1 slots, which a plain prefix slice would keep) and reads one chunk at a time."""
+    from cocogoat.data.images import to_device_nchw
+    from cocogoat.tasks.task5_world_gan import _Rows
+
+    class Recorder:  # stands in for the memory map: records how many rows each read takes
+        def __init__(self, a):
+            self.a, self.reads = a, []
+
+        @property
+        def shape(self):
+            return self.a.shape
+
+        def __getitem__(self, k):
+            self.reads.append(len(np.atleast_1d(k)))
+            return self.a[k]
+
+    rng = np.random.default_rng(0)
+    arr = rng.integers(0, 256, (40, 6, 6, 3), dtype=np.uint8)
+    idx = np.array([i for i in range(36) if i % 9 != 8])  # training rows; one unwritten slot per clip left out
+    rec = Recorder(arr)
+    view = _Rows(rec, idx)
+    assert view.shape == (len(idx), 6, 6, 3) and isinstance(view[2:5], _Rows)
+    n_val = 3
+    got = to_device_nchw(view[:-n_val], "cpu", chunk=4)
+    assert torch.equal(got, to_device_nchw(arr[idx][:-n_val], "cpu", chunk=4))
+    assert rec.reads and max(rec.reads) <= 4, rec.reads  # never the whole set at once
+    assert np.array_equal(np.asarray(view[-n_val:]), arr[idx[-n_val:]])
+    assert np.array_equal(view[np.array([0, 5])], arr[idx[[0, 5]]]) and np.array_equal(view[1], arr[idx[1]])

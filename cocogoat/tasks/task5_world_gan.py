@@ -221,16 +221,28 @@ def smoke_config(cfg: Task5Config) -> Task5Config:
 # --------------------------------------------------------------------------------------
 
 class _Rows:
-    """Rows `idx` of an (N, ...) array, read on demand (a memory map stays on disk until indexed)."""
+    """Rows `idx` of an (N, ...) array, read on demand: a memory map stays on disk until indexed. A slice is another
+    view and reads nothing, so chunked readers (LatentClipBank, to_device_nchw) copy one chunk at a time; an index
+    array, an int or np.asarray(view) reads those rows."""
 
     def __init__(self, arr, idx: np.ndarray):
         self.arr, self.idx = arr, np.asarray(idx)
 
+    @property
+    def shape(self) -> tuple:
+        return (len(self.idx),) + tuple(self.arr.shape[1:])
+
     def __len__(self) -> int:
         return len(self.idx)
 
-    def __getitem__(self, k) -> np.ndarray:
+    def __getitem__(self, k):
+        if isinstance(k, slice):
+            return _Rows(self.arr, self.idx[k])
         return np.asarray(self.arr[self.idx[k]])
+
+    def __array__(self, dtype=None, copy=None) -> np.ndarray:
+        a = np.asarray(self.arr[self.idx])
+        return a if dtype is None else a.astype(dtype)
 
 
 def context_mse(extra: dict) -> torch.Tensor:
@@ -840,7 +852,9 @@ def run(cfg: Task5Config) -> dict:
                                               expansion=2.0, attn_res=(8,), heads=2)
                 t4.sr_crop, t4.sr_batch = 32, 2
             hr_train = np.where((hr_clip >= 0) & (hr_clip < n_clips - cfg.holdout_clips))[0]
-            sr_path = train_sr(t4, hr[hr_train] if len(hr_train) < len(hr_clip) else hr, device, root / "sr")
+            # a lazy view, not hr[hr_train]: the SR bank is filled chunk by chunk from the memory map, without a
+            # full host copy of the training frames (8,550 x 1024 px = 25 GiB for the full dataset)
+            sr_path = train_sr(t4, _Rows(hr, hr_train) if len(hr_train) < len(hr_clip) else hr, device, root / "sr")
         if cfg.stage in ("eval", "all"):
             return final_eval(cfg, low, seg, hr, hr_clip, emb, gap, world_path, sr_path, device, root / "eval")
         return {}
