@@ -34,7 +34,8 @@ root cause of each failure, the fix (most are in the code, with unit tests) and 
 in which to rerun the notebooks. The CPU benches behind it are in `postmortem/bench/`; raw numbers in
 `postmortem/evidence.md`.
 
-Results are added below as runs finish.
+The first Colab runs' results are in the post-mortem's "Results at a glance" table; results of the reruns will be
+added there.
 
 ---
 

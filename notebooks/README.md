@@ -24,7 +24,7 @@ The design document with the references is `docs/superpowers/specs/2026-11-05-co
 
 ## Whose ideas are in here
 
-This table separates the ideas that came from the author's own notes from those taken from the literature. The author's notes are the ViVAE design notes and the 2022 Cocogoat README. "Used" means the idea is in the code. It does **not** mean the idea was shown to improve the results: no ablations have been run yet, so no single component's contribution has been measured.
+This table separates the ideas that came from the author's own notes from those taken from the literature. The author's notes are the ViVAE design notes and the 2022 Cocogoat README. "Used" means the idea is in the code. It does **not** mean the idea was shown to improve the results: apart from Task 2.1's memory A/B and the small CPU benches of the post-mortem (`postmortem/`), no single component's contribution has been measured.
 
 | Author's idea (source) | Status | Where |
 |---|---|---|
@@ -33,7 +33,7 @@ This table separates the ideas that came from the author's own notes from those 
 | Self-attention only at the low-resolution bottleneck (ViVAE) | **Used** | VAE bottleneck at 8x8 |
 | Transition model over a window of latent grids with axial (space / time) attention, Genie-style (ViVAE) | **Used** | `WorldModel` (spatial + causal temporal attention) |
 | **Short-term EMA memory** (ViVAE) | **Used**: three decays 0.5 / 0.9 / 0.98, i.e. memories of about 2, 10 and 50 frames | `ema_memory` in `cocogoat/models/world.py` |
-| **Long-term memory buffer gated by prediction error (surprise / salience)** (ViVAE) | **Implemented in Task 2.1** as an A/B experiment; not yet run | `cocogoat/models/ltm.py` |
+| **Long-term memory buffer gated by prediction error (surprise / salience)** (ViVAE) | **Implemented in Task 2.1** as an A/B experiment. Run on Colab: no measurable difference, but the base model memorised its training frames, so the test could not show one (post-mortem, Task 2 / 2.1) | `cocogoat/models/ltm.py` |
 | Frozen KL-regularised encoder means the transition loss needs no extra anti-collapse regulariser: pure MSE (ViVAE) | **Used as stated** | Task 2 world-model loss |
 | Variance-gated backup reconstruction term (ViVAE) | Not implemented (no collapse was observed, so the trigger never applied) | - |
 | Curriculum starting with Moving MNIST: train VAE, freeze, train transition model (ViVAE) | **Used** | Task 2 `mmnist` before `shelter` |
