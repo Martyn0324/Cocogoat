@@ -370,17 +370,40 @@ class LayerNorm2d(nn.Module):
         return x
 
 
+class GRN(nn.Module):
+    """Global Response Normalization (ConvNeXt V2, Woo et al., CVPR 2023), for NCHW tensors: each channel's L2 norm
+    over all positions, divided by its mean over the channels, rescales that channel; x + gamma * (x * N) + beta.
+    gamma = beta = 0 at init, so the layer starts as the identity. The same computation as the published
+    channels-last code (facebookresearch/ConvNeXt-V2, models/utils.py), with the norm in float32. The norm spans
+    the whole map, so each output depends on the whole image, as with attention."""
+
+    def __init__(self, channels: int, eps: float = 1e-6):
+        super().__init__()
+        self.eps = eps
+        self.gamma = nn.Parameter(torch.zeros(channels))
+        self.beta = nn.Parameter(torch.zeros(channels))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        gx = x.float().norm(p=2, dim=(2, 3), keepdim=True)
+        nx = (gx / (gx.mean(dim=1, keepdim=True) + self.eps)).to(x.dtype)
+        return x + self.gamma.to(x.dtype)[:, None, None] * (x * nx) + self.beta.to(x.dtype)[:, None, None]
+
+
 class ConvNeXtBlock(nn.Module):
-    """depthwise kxk -> LayerNorm2d -> 1x1 expand -> GELU -> 1x1 project, layer-scaled residual."""
+    """depthwise kxk -> LayerNorm2d -> 1x1 expand -> GELU [-> GRN] -> 1x1 project, layer-scaled residual.
+
+    grn=True adds ConvNeXt V2's GRN on the expanded features (its only architectural change to the block; V2 also
+    drops LayerScale, which is kept here so that the option changes one thing)."""
 
     def __init__(self, channels: int, expansion: float = 4.0, kernel: int = 7, layer_scale: float = 1e-6,
-                 cond_dim: int | None = None):
+                 cond_dim: int | None = None, grn: bool = False):
         super().__init__()
         hidden = int(round(channels * expansion))
         self.dw = nn.Conv2d(channels, channels, kernel, padding=kernel // 2, groups=channels)
         self.norm = LayerNorm2d(channels, affine=cond_dim is None)
         self.film = FiLM(cond_dim, channels) if cond_dim else None
         self.pw1 = nn.Conv2d(channels, hidden, 1)
+        self.grn = GRN(hidden) if grn else None
         self.pw2 = nn.Conv2d(hidden, channels, 1)
         self.gamma = nn.Parameter(torch.full((channels,), layer_scale))
 
@@ -388,7 +411,10 @@ class ConvNeXtBlock(nn.Module):
         h = self.norm(self.dw(x))
         if self.film is not None and w is not None:
             h = self.film(h, w)
-        h = self.pw2(F.gelu(self.pw1(h)))
+        h = F.gelu(self.pw1(h))
+        if self.grn is not None:
+            h = self.grn(h)
+        h = self.pw2(h)
         return x + self.gamma[:, None, None].to(h.dtype) * h
 
 

@@ -541,6 +541,47 @@ def test_resize_up_has_no_sub_pixel_pattern_and_keeps_the_latent_space():
     assert VAEConfig(**base).up == "subpixel"  # configs saved before the option existed load unchanged
 
 
+def test_grn_matches_convnext_v2_starts_as_identity_and_is_opt_in():
+    import torch.nn.functional as F
+
+    from cocogoat.nn import GRN, ConvNeXtBlock
+
+    torch.manual_seed(0)
+    x = torch.randn(2, 6, 5, 7)
+    g = GRN(6)
+    assert torch.equal(g(x), x)  # gamma = beta = 0 at init: the identity
+    torch.nn.init.normal_(g.gamma)
+    torch.nn.init.normal_(g.beta)
+    xl = x.permute(0, 2, 3, 1)  # the published channels-last code (facebookresearch/ConvNeXt-V2, models/utils.py)
+    gx = torch.norm(xl, p=2, dim=(1, 2), keepdim=True)
+    nx = gx / (gx.mean(dim=-1, keepdim=True) + 1e-6)
+    ref = (g.gamma * (xl * nx) + g.beta + xl).permute(0, 3, 1, 2)
+    assert torch.allclose(g(x), ref, atol=1e-5)
+    # in the block, GRN acts on the expanded features after GELU, before the projection
+    blk = ConvNeXtBlock(8, 2.0, 3, grn=True)
+    for p in (blk.gamma, blk.grn.gamma, blk.grn.beta):
+        torch.nn.init.normal_(p)
+    y = torch.randn(2, 8, 6, 6)
+    h = blk.pw2(blk.grn(F.gelu(blk.pw1(blk.norm(blk.dw(y))))))
+    assert torch.allclose(blk(y), y + blk.gamma[:, None, None] * h, atol=1e-5)
+    # until GRN's weights move, a block with GRN computes what the same block without it computes
+    plain, with_grn = ConvNeXtBlock(8, 2.0, 3), ConvNeXtBlock(8, 2.0, 3, grn=True)
+    torch.nn.init.normal_(plain.gamma)
+    missing = with_grn.load_state_dict(plain.state_dict(), strict=False).missing_keys
+    assert sorted(missing) == ["grn.beta", "grn.gamma"]
+    assert torch.allclose(with_grn(y), plain(y), atol=1e-6)
+    # VAE option: GRN in every ConvNeXt block, encoder and decoder; same latent space; off by default
+    base = dict(channels=(16, 16, 32), blocks=(1, 1, 1), mid_blocks=1, heads=2, expansion=2.0, latent_channels=8)
+    vae = VAE(VAEConfig(**base, grn=True))
+    n_blocks = sum(isinstance(m, ConvNeXtBlock) for m in vae.modules())
+    assert n_blocks > 0 and sum(isinstance(m, GRN) for m in vae.modules()) == n_blocks
+    assert any(isinstance(m, GRN) for m in vae.encoder.modules())
+    assert any(isinstance(m, GRN) for m in vae.decoder.modules())
+    rec, _, _, z = vae(torch.rand(2, 3, 32, 32) * 2 - 1)
+    assert rec.shape == (2, 3, 32, 32) and z.shape == (2, 8, 8, 8)
+    assert VAEConfig(**base).grn is False and not any(isinstance(m, GRN) for m in VAE(VAEConfig(**base)).modules())
+
+
 def test_tasks_3_and_5_train_resize_vaes_and_saved_vaes_keep_their_up_sampler(tmp_path):
     import dataclasses
 

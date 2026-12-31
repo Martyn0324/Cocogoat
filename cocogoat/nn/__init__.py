@@ -3,6 +3,7 @@ from .layers import (  # noqa: F401
     MLP,
     ConditionEmbedding,
     ConvNeXtBlock,
+    GRN,
     LayerNorm2d,
     ResidualDown,
     ResidualUp,

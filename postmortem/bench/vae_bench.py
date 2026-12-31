@@ -69,6 +69,12 @@ def main():
     ap.add_argument("--reseed", type=int, default=0,
                     help="1: reseed after building the models, so arms that differ only in architecture (e.g. --up) "
                          "train on the same batches (off by default: the earlier arms ran without it)")
+    ap.add_argument("--stop_at", type=int, default=0,
+                    help="stop after the evaluation at this step (the schedules still follow --steps); 0 = --steps")
+    ap.add_argument("--grn", type=int, default=0, help="1: ConvNeXt V2's GRN in every ConvNeXt block (VAEConfig.grn)")
+    ap.add_argument("--freeze_encoder", type=int, default=0,
+                    help="1: decoder-only training (encoder frozen, its forward pass without gradients, no KL term); "
+                         "copy another run's resume.pt into --out to branch from its checkpoint")
     ap.add_argument("--crop", type=int, default=0,
                     help="train on independent random crops of this size (0 = whole images; the critic is built at "
                          "the crop size, from the same per-resolution widths); evaluation always uses whole images")
@@ -103,7 +109,8 @@ def main():
     tup = lambda s_: tuple(int(c) for c in s_.split(",")) if s_ else None  # noqa: E731
     vcfg = VAEConfig(latent_channels=args.latent, channels=chans, blocks=blocks, mid_blocks=1, attn=bool(args.attn),
                      heads=4, expansion=args.expansion, kernel=args.kernel,
-                     decoder_channels=tup(args.dec_channels), decoder_blocks=tup(args.dec_blocks), up=args.up)
+                     decoder_channels=tup(args.dec_channels), decoder_blocks=tup(args.dec_blocks), up=args.up,
+                     grn=bool(args.grn))
     vae = VAE(vcfg)
     dch = {args.res >> i: min(32 << i, 128) for i in range(5) if (args.res >> i) >= 4}
     D = Discriminator(DiscriminatorConfig(resolution=args.crop or args.res, channels=dch, blocks=1, attn_res=(),
@@ -116,6 +123,8 @@ def main():
     critic = PixelCritic(D, "translation,cutout", 0.3)
     slot = CriticSlot("vaeD", critic, opt_D, gamma=args.gamma)
     trainer = AdversarialTrainer([slot], torch.device("cpu"), amp=False, reg_every=4)
+    if args.freeze_encoder:
+        vae.encoder.requires_grad_(False)
     if args.reseed:
         torch.manual_seed(args.seed + 1)
 
@@ -139,6 +148,9 @@ def main():
         torch.set_rng_state(st["rng"])
         start, t0 = st["step"] + 1, time.time() - st["elapsed"]
         print(f"resumed at step {start}", flush=True)
+    if args.stop_at and start > args.stop_at:
+        print(f"already past --stop_at {args.stop_at}", flush=True)
+        return
     for step in range(start, args.steps + 1):
         progress = step / args.steps
         if step % args.eval_every == 0 or step == args.steps:
@@ -155,6 +167,8 @@ def main():
             torch.save({"vae": vae.state_dict(), "D": D.state_dict(), "opt": opt.state_dict(),
                         "opt_D": opt_D.state_dict(), "step": step, "elapsed": time.time() - t0,
                         "rng": torch.get_rng_state()}, ck)
+            if step == args.stop_at:
+                break
         lr = cosine_interp(*args.lr, progress)
         set_optimizer_hparams(opt, lr=lr)
         set_optimizer_hparams(opt_D, lr=lr)
@@ -162,11 +176,17 @@ def main():
         flip = torch.rand(args.batch) < 0.5
         xb = torch.where(flip[:, None, None, None], xb.flip(3), xb)
         xb = random_crops(xb, args.crop)
-        x_rec, mean, logvar, z = vae(xb)
+        if args.freeze_encoder:  # decoder-only: the encoder's parameters have no gradient (AdamW skips them)
+            with torch.no_grad():
+                mean, logvar = vae.encode(xb)
+                z = vae.reparameterize(mean, logvar)
+            x_rec = vae.decode(z)
+        else:
+            x_rec, mean, logvar, z = vae(xb)
         rec_l1 = (xb - x_rec).abs().mean()
         lpv = lp(x_rec, xb)
         kl = kl_divergence(mean, logvar)
-        beta = args.kl * min(1.0, progress / max(args.kl_warmup, 1e-8))
+        beta = 0.0 if args.freeze_encoder else args.kl * min(1.0, progress / max(args.kl_warmup, 1e-8))
         nll = rec_l1 + args.lpips * lpv
         loss = nll + beta * kl
         st = {"rec_l1": float(rec_l1), "lp": float(lpv), "kl": float(kl), "post_std": float((0.5 * logvar).exp().mean())}

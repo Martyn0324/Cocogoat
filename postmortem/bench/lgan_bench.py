@@ -6,6 +6,12 @@ compressed into --steps). Unconditional (anime faces). Logs every --eval_every s
   FD / precision / recall (ResNet-18 features, 64 px) of decoded EMA fakes vs held-out reals and vs decoded
   held-out reals (the VAE ceiling is reported once as fd_vae = FD(decoded held-out reals, held-out reals)),
   paired-logit stats per critic.
+Options for the decoder questions (postmortem, Task 3): --img_real pixels gives the image critic the training
+images as reals instead of decoded posterior samples; --dec_ft 1 fine-tunes the decoder in this stage (encoder
+frozen, so the latent space does not move): its adversarial gradient from the generator's samples is scaled at
+the last layer to --dec_adv x a reconstruction anchor's (L1 + LPIPS on posterior samples of training images; the
+VQGAN adaptive weight of the VAE recipe), and each evaluation adds the tuned decoder's own reconstruction FD and
+PSNR on held-out images (fd_rec, psnr_rec; the frozen decoder's FD is fd_vae).
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ from gan_bench import PixelCritic, features, frechet, prec_recall  # noqa: E402
 
 from cocogoat.models.gan2d import Discriminator, DiscriminatorConfig  # noqa: E402
 from cocogoat.models.latent_gan import LatentGenerator, LatentGeneratorConfig  # noqa: E402
+from cocogoat.losses.perceptual import PerceptualLoss  # noqa: E402
 from cocogoat.models.vae import load_vae  # noqa: E402
 from cocogoat.nn import count_params  # noqa: E402
 from cocogoat.tasks.task3_latent_gan import LatentCritic  # noqa: E402
@@ -62,6 +69,13 @@ def main():
     ap.add_argument("--eval_n", type=int, default=2000)
     ap.add_argument("--threads", type=int, default=1)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--img_real", default="decoded", choices=("decoded", "pixels"),
+                    help="the image critic's reals: decoded posterior samples (Task 3) or the training images")
+    ap.add_argument("--dec_ft", type=int, default=0, help="1: fine-tune the decoder in this stage (encoder frozen)")
+    ap.add_argument("--dec_lr", type=float, default=2e-5, help="decoder AdamW(0.5, 0.9) lr (the VAE recipe's last)")
+    ap.add_argument("--dec_adv", type=float, default=0.1,
+                    help="decoder: adversarial / anchor gradient-norm ratio at its last layer (VAE recipe: 0.1)")
+    ap.add_argument("--dec_lpips", type=float, default=1.0, help="LPIPS weight in the anchor (VAE recipe: 1.0)")
     args = ap.parse_args()
 
     torch.set_num_threads(args.threads)
@@ -112,9 +126,25 @@ def main():
     print(f"latents {lc}x{ls}x{ls}; posterior std {lat_logstd.exp().mean():.3f}; fd_vae {fd_vae:.1f} "
           f"fd_floor {fd_floor:.1f} ({time.time() - t0:.0f}s)", flush=True)
 
+    n_train = len(data) - args.n_test  # the latent bank holds [training images; their mirror images]
+    to_f = lambda u: torch.from_numpy(np.ascontiguousarray(u)).permute(0, 3, 1, 2).float() / 127.5 - 1  # noqa: E731
+
     def sample_real(b):
+        """Posterior samples of training images and the images themselves (mirrored like their latents)."""
         idx = torch.randint(0, len(lat_mean), (b,))
-        return lat_mean[idx] + torch.randn(b, lc, ls, ls) * lat_logstd[idx].exp()
+        z = lat_mean[idx] + torch.randn(b, lc, ls, ls) * lat_logstd[idx].exp()
+        x = to_f(data[(idx % n_train).numpy()]) if args.img_real == "pixels" or args.dec_ft else None
+        if x is not None:
+            x = torch.where((idx >= n_train)[:, None, None, None], x.flip(3), x)
+        return z, x
+
+    lp, opt_dec = None, None
+    if args.dec_ft:
+        vae.decoder.requires_grad_(True)
+        opt_dec = torch.optim.AdamW(vae.decoder.parameters(), lr=args.dec_lr, betas=(0.5, 0.9), weight_decay=0.0)
+        lp = PerceptualLoss("cpu")
+        x_test_px = to_f(data[-args.n_test:][:500])
+        c_test_mean = encode_all(to_f(data[-args.n_test:]), mirror=False)[0]  # held-out latents (frozen encoder)
 
     gcfg = LatentGeneratorConfig(latent_channels=lc, latent_size=ls, z_global_dim=32, w_dim=128, cond_dim=32,
                                  width=args.g_width, depth=args.g_depth, heads=4, expansion=2.0,
@@ -169,12 +199,21 @@ def main():
         return dict(step=step, fd=frechet(test_feat, ff), precision=p, recall=rc,
                     fd_dec=frechet(dec_test_feat, ff), precision_dec=pd, recall_dec=rd, fd_vae=fd_vae,
                     lat_std_fake=zf.std().item(), lat_std_real=lat_mean[:2000].std().item(),
-                    hf_fake=hf_fraction(zf[:2000]), hf_real=hf_fraction(lat_mean[:2000]))
+                    hf_fake=hf_fraction(zf[:2000]), hf_real=hf_fraction(lat_mean[:2000]), **dec_eval())
 
-    def batch(z):
+    @torch.no_grad()
+    def dec_eval():
+        """The tuned decoder's reconstructions of held-out images (posterior means): FD vs the images, PSNR."""
+        if not args.dec_ft:
+            return {}
+        recs = decode_batched(c_test_mean)
+        mse = (recs[:500] - x_test_px).square().mean(dim=(1, 2, 3))
+        return dict(fd_rec=frechet(test_feat, features(recs)), psnr_rec=(10 * torch.log10(4.0 / mse)).mean().item())
+
+    def batch(z, x=None):
         d = {"lat": z}
         if "img" in crits:
-            d["img"] = vae.decode_normalized(z)
+            d["img"] = x if x is not None and args.img_real == "pixels" else vae.decode_normalized(z)
         return d
 
     t0, hist = time.time(), []
@@ -183,6 +222,8 @@ def main():
     if ck.exists():  # resume after an interrupted run
         st = torch.load(ck, weights_only=False)
         G.load_state_dict(st["G"]); G_ema.model.load_state_dict(st["G_ema"]); opt_G.load_state_dict(st["opt_G"])
+        if args.dec_ft:
+            vae.decoder.load_state_dict(st["decoder"]); opt_dec.load_state_dict(st["opt_dec"])
         for sl in slots:
             sl.critic.D.load_state_dict(st["D_" + sl.name]); sl.opt.load_state_dict(st["opt_" + sl.name])
         torch.set_rng_state(st["rng"])
@@ -214,26 +255,50 @@ def main():
                   "elapsed": time.time() - t0, "rng": torch.get_rng_state()}
             for sl in slots:
                 st["D_" + sl.name], st["opt_" + sl.name] = sl.critic.D.state_dict(), sl.opt.state_dict()
+            if args.dec_ft:
+                st["decoder"], st["opt_dec"] = vae.decoder.state_dict(), opt_dec.state_dict()
             torch.save(st, ck)
         with torch.no_grad():
-            real = batch(sample_real(args.batch))
+            real = batch(*sample_real(args.batch))
             fake = batch(generate(G, args.batch)[0])
         ds = trainer.d_step(real, fake, None, step)
         with torch.no_grad():
-            real = batch(sample_real(args.batch))
+            real = batch(*sample_real(args.batch))
         z_fake, z_in = generate(G, args.batch)
         adv, gs = trainer.g_adversarial_loss(real, batch(z_fake), None)
         ot = (z_fake - z_in).square().mean()
         loss = adv + ot_w * ot
         opt_G.zero_grad(set_to_none=True)
+        if args.dec_ft:
+            opt_dec.zero_grad(set_to_none=True)
         loss.backward()
+        dec_st = {}
+        if args.dec_ft:  # the decoder's adversarial gradient (from the generator's samples), balanced by an anchor
+            last = vae.decoder.out.weight
+            g_adv_last = last.grad.detach().clone()
+            z_r, x_r = sample_real(args.batch)
+            x_rec = vae.decode_normalized(z_r)
+            rec = (x_rec - x_r).abs().mean() + args.dec_lpips * lp(x_rec, x_r)
+            g_rec_last = torch.autograd.grad(rec, last, retain_graph=True)[0]
+            w_dec = args.dec_adv * float((g_rec_last.norm() / (g_adv_last.norm() + 1e-4)).clamp(0.0, 1e4))
+            for p_ in vae.decoder.parameters():
+                if p_.grad is not None:
+                    p_.grad.mul_(w_dec)
+            rec.backward()
+            torch.nn.utils.clip_grad_norm_(vae.decoder.parameters(), 1.0)
+            opt_dec.step()
+            dec_st = {"dec_rec": float(rec), "dec_w": w_dec}
         opt_G.step()
         G_ema.update(G, ema_beta(args.batch, cosine_interp(*args.ema_kimg, progress), (step + 1) * args.batch))
         st = to_floats({**ds, **gs})
         st = {k: v for k, v in st.items() if k.endswith(("d_loss", "g_loss", "gap", "pair_std", "logit_mean"))}
         st["ot"] = float(ot)
+        st.update(dec_st)
         hist.append(st)
-    torch.save({"G": G.state_dict(), "G_ema": G_ema.model.state_dict()}, out / "final.pt")
+    final = {"G": G.state_dict(), "G_ema": G_ema.model.state_dict()}
+    if args.dec_ft:
+        final["decoder"] = vae.decoder.state_dict()
+    torch.save(final, out / "final.pt")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~19:35 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~19:58 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -220,6 +220,55 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   are specks on black. A blank frame scores about as well as copying in latent MSE, which is why the MSE
   sat near copy level. Gradient check at step 899 (bench/t5_grad_terms.py): D_T's gradient 2.2-2.5x the
   MSE's, cosine -0.64..-0.72 (stronger than at step 373); D_lat's cosine +0.32..+0.46.
+
+## Decoder experiments (user back ~19:20 UTC; decoder = main image-quality bottleneck, user ~19:45)
+User's side conversation ("VAE crop explanation") asked: (1) what Task 3's critics see as real and whether they
+ever used real pixels; (2a) decoder fine-tuning (frozen encoder + reconstruction anchor) with a real-pixel
+critic; (2b) GRN (ConvNeXt V2) in the VAE; (2c) a lower KL weight. Then: "addressing the decoder will be
+mandatory"; encoder + a parallel embedding model for control; world model: memory expected to be the issue,
+absolute time positions, relative positions / JEPA as future options.
+Answered without CPU:
+- (1) Task 3: image critic = decoded fakes vs decoded *posterior samples* of real images; latent critic = fakes
+  vs posterior samples. Decoded reals since the first Task 3 commit (4bfb0fa) and the design spec (f637ac6),
+  both 2026-11-05, justified by a theory ("the D cannot win by spotting VAE blur"), never by a measured
+  collapse; no later change. The 2022-23 code is a pixel-space GAN (4 discriminators, BCE), no VAE. The VAE
+  stage's own critic does compare true pixels with reconstructions (RpGAN, VQGAN adaptive weight 0.1 from 35%).
+- (2c) $S/klcheck/kl_check.py on V8_crop step 7000 (f8 bench VAE, kl 1e-3): posterior std = 2.4% of the latent
+  spread; decoding a posterior sample instead of its mean costs 0.007 dB PSNR (19.661 vs 19.654) and 0.0006
+  LPIPS; |grad beta*KL| / |grad L1+LPIPS| = 0.024 on the encoder (cosine -0.02). A lower KL weight cannot
+  noticeably sharpen reconstructions at this setting: no arm run. Its effect on the latent space's regularity
+  (downstream generation) is untested.
+- World model (code read): Task 5's G_wm uses learned absolute time positions (pos_t, max_frames = T-1 = 7;
+  generation slides a 7-frame window on trained positions) + EMA memory (decays 0.5/0.9/0.98). Opt-in, untested
+  in Task 5: rope_time (rotary relative time positions) and an LTM (cross-attention to memory slots with
+  log-spaced age buckets) in models/world.py + models/ltm.py.
+Code (committed with this section): VAEConfig.grn / cocogoat.nn.GRN (test
+test_grn_matches_convnext_v2_starts_as_identity_and_is_opt_in; 5 mutations caught); vae_bench --grn,
+--freeze_encoder, --stop_at; lgan_bench --img_real pixels, --dec_ft (+ --dec_lr 2e-5, --dec_adv 0.1,
+--dec_lpips 1.0; logs fd_rec / psnr_rec of the tuned decoder; smoke: fd_rec = fd_vae = 209.1 at step 0).
+Experiments, criteria fixed ~19:58 UTC before any result (single seed each; differences under ~5% may be noise):
+- E1, branches from V8_crop's step-7000 checkpoint (f8 bench VAE, resize, 32 px crops, 12000-step schedule),
+  2000 more steps, evaluated at 8000 and 9000: C0 control (same recipe), C1 decoder-only (--freeze_encoder 1:
+  encoder frozen and run without gradients, no KL), C2 --adv 0.5 (LDM's disc_weight; ours 0.1). Reading at
+  9000: C1 keeps up if FD <= 1.05x and LPIPS <= 1.03x C0's; then recommend a decoder-only phase if its step is
+  >= 20% cheaper (timed separately, interleaved); C1 worse -> the encoder still needs training -> longer full
+  VAE stage instead. C2 helps if FD <= 0.95x C0's with LPIPS <= 1.03x (PSNR change reported); hurts if FD >=
+  1.05x or LPIPS >= 1.03x; else no measurable difference. Predictions: C1 close to C0; C2 lower FD, slightly
+  lower PSNR.
+- E2, GRN from scratch: V8_crop's exact arguments (--reseed 1: same batches) + --grn 1, to step 7000, against
+  V8_crop's log. Helps if at each of steps 5000, 6000, 7000 FD <= 0.95x and LPIPS <= 0.98x V8_crop's; hurts if
+  FD >= 1.05x or LPIPS >= 1.02x at all three; else no measurable difference. Prediction: no measurable
+  difference. Step cost measured separately.
+- E3, decoder in the GAN stage (lgan_bench, f4 V0_s2000 VAE, L_hold's exact arguments, 4000-step schedule):
+  F1 --img_real pixels --dec_ft 1; F2 --img_real pixels (frozen decoder: isolates the real-pixel critic).
+  Compared with L_hold at step 4000 (or, if stopped early for time, at the last common evaluation >= 2000,
+  said so). F1 helps if FD vs held-out real images <= 0.90x L_hold's AND fd_rec <= 1.10x fd_vae (209.1: the
+  reconstructions did not drift); hurts if FD >= 1.10x L_hold's or the image critic shows the failure
+  signature (gap and pair spread climbing while FD stalls); else inconclusive. F2: same FD rule. Predictions:
+  F2 worse than L_hold (the critic can win on the decoder's signature); F1 unknown.
+Schedule ($S/dec/orch.sh, idempotent, logs $S/dec/orch.log): C0 -> C1 -> C2 and GRN start when L_lat ends
+(~20:40); F1 and F2 when the Task 5 A/B ends (~00:30), for memory (13.35 GiB limit: latent-GAN arms peak at
+~4-4.5 GB, A/B arms ~3-4 GB, VAE-bench arms ~2 GB). Outputs $S/dec/<arm>/log.jsonl.
 
 ## Noted, not acted on
 - data/images.py load_array_images caches `<stem>_u8.npy` by file name only (local and Drive caches): a dataset

@@ -56,6 +56,9 @@ class VAEConfig:
     # Decoder up-sampler: "subpixel" (ResidualUp: 1x1 conv + pixel shuffle, DC-AE shortcut) or "resize"
     # (ResizeUp: nearest x2 + 3x3 conv, no sub-pixel weights; see ResizeUp for the seam argument).
     up: str = "subpixel"
+    # ConvNeXt V2's Global Response Normalization in every ConvNeXt block's MLP, encoder and decoder (cocogoat.nn.GRN;
+    # LayerScale kept). Off by default: configs saved before the option existed build the same model.
+    grn: bool = False
 
     @property
     def downsample(self) -> int:
@@ -66,9 +69,10 @@ class _Mid(nn.Module):
     def __init__(self, c: int, cfg: VAEConfig):
         super().__init__()
         n = max(cfg.mid_blocks, 1)
-        self.pre = nn.ModuleList([ConvNeXtBlock(c, cfg.expansion, cfg.kernel) for _ in range((n + 1) // 2)])
+        self.pre = nn.ModuleList([ConvNeXtBlock(c, cfg.expansion, cfg.kernel, grn=cfg.grn)
+                                  for _ in range((n + 1) // 2)])
         self.attn = SelfAttention2d(c, cfg.heads) if cfg.attn else None
-        self.post = nn.ModuleList([ConvNeXtBlock(c, cfg.expansion, cfg.kernel) for _ in range(n // 2)])
+        self.post = nn.ModuleList([ConvNeXtBlock(c, cfg.expansion, cfg.kernel, grn=cfg.grn) for _ in range(n // 2)])
 
     def forward(self, x):
         for b in self.pre:
@@ -88,7 +92,8 @@ class Encoder(nn.Module):
         self.levels = nn.ModuleList()
         self.downs = nn.ModuleList()
         for i, c in enumerate(ch):
-            self.levels.append(nn.ModuleList([ConvNeXtBlock(c, cfg.expansion, cfg.kernel) for _ in range(nb[i])]))
+            self.levels.append(nn.ModuleList([ConvNeXtBlock(c, cfg.expansion, cfg.kernel, grn=cfg.grn)
+                                              for _ in range(nb[i])]))
             if i < len(ch) - 1:
                 self.downs.append(ResidualDown(c, ch[i + 1]))
         self.mid = _Mid(ch[-1], cfg)
@@ -118,7 +123,7 @@ class Decoder(nn.Module):
         self.levels = nn.ModuleList()
         self.ups = nn.ModuleList()
         for i in reversed(range(len(ch))):
-            self.levels.append(nn.ModuleList([ConvNeXtBlock(ch[i], cfg.expansion, cfg.kernel)
+            self.levels.append(nn.ModuleList([ConvNeXtBlock(ch[i], cfg.expansion, cfg.kernel, grn=cfg.grn)
                                               for _ in range(nb[i] + 1)]))
             if i > 0:
                 self.ups.append(up(ch[i], ch[i - 1]))
