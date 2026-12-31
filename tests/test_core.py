@@ -233,3 +233,18 @@ def test_random_crops_are_independent_windows_of_each_sample():
         wins = x[i].unfold(1, 6, 1).unfold(2, 6, 1)  # 3, 7, 5, 6, 6
         assert (wins == c[i][:, None, None]).flatten(3).all(-1).all(0).any()
     assert random_crops(x, 0) is x and random_crops(x, 12) is x
+
+
+def test_notebooks_are_what_their_generator_writes():
+    """notebooks/*.ipynb come from tools/make_notebooks.py: an edit made to a notebook alone would be undone the
+    next time the generator runs."""
+    import importlib.util
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("make_notebooks", root / "tools" / "make_notebooks.py")
+    mk = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mk)
+    for name, nb in mk.NOTEBOOKS.items():
+        assert (root / "notebooks" / name).read_text() == json.dumps(nb, indent=1, ensure_ascii=False) + "\n", name

@@ -174,6 +174,9 @@ class Task5Config:
     # <= 0.3 px at 256 px) and noise. Experimental (no A/B yet). The SR validation scores these inputs either way
     # (psnr/lpips_sr_mapped vs *_bicubic_mapped), so a run with 0 measures the gap.
     sr_mapped_prob: float = 0.0
+    # a second SR arm in the same run folder (e.g. an A/B of sr_mapped_prob): with a tag, the SR stage trains in
+    # sr_<tag>/ and the final evaluation writes to eval_<tag>/; the VAE and world GAN are shared
+    sr_tag: str = ""
     # ---- eval / cadence ----
     eval_images: int = 5000
     eval_videos: int = 48
@@ -827,7 +830,9 @@ def run(cfg: Task5Config) -> dict:
     device = setup_torch(cfg.device)
     seed_everything(cfg.seed)
     root = Path(cfg.run_dir)
-    for sub in ("", "vae", "worldgan", "sr", "eval"):
+    assert all(ch.isalnum() or ch in "-_" for ch in cfg.sr_tag), f"sr_tag must be a plain name: {cfg.sr_tag!r}"
+    tag = f"_{cfg.sr_tag}" if cfg.sr_tag else ""
+    for sub in ("", "vae", "worldgan", f"sr{tag}", f"eval{tag}"):
         (root / sub).mkdir(parents=True, exist_ok=True)
         rotate_old_error(root / sub)
     rd = RunDir(root, config=cfg)
@@ -840,7 +845,7 @@ def run(cfg: Task5Config) -> dict:
             return {}
         vae_path = root / "vae" / "vae.pt"
         world_path = root / "worldgan" / "world_gan.pt"
-        sr_path = root / "sr" / "sr.pt"
+        sr_path = root / f"sr{tag}" / "sr.pt"
         n_clips = int(seg.max()) + 1
         if not cfg.smoke and cfg.holdout_clips > n_clips // 10:  # small --max_clips subsets: keep 90% for training
             cfg.holdout_clips = max(1, n_clips // 10)
@@ -877,12 +882,12 @@ def run(cfg: Task5Config) -> dict:
             hr_train = np.where((hr_clip >= 0) & (hr_clip < n_clips - cfg.holdout_clips))[0]
             # a lazy view, not hr[hr_train]: the SR bank is filled chunk by chunk from the memory map, without a
             # full host copy of the training frames (8,550 x 1024 px = 25 GiB for the full dataset)
-            sr_path = train_sr(t4, _Rows(hr, hr_train) if len(hr_train) < len(hr_clip) else hr, device, root / "sr",
-                               lr_map=lr_map)
+            sr_path = train_sr(t4, _Rows(hr, hr_train) if len(hr_train) < len(hr_clip) else hr, device,
+                               root / f"sr{tag}", lr_map=lr_map)
             del vae
             torch.cuda.empty_cache()
         if cfg.stage in ("eval", "all"):
-            return final_eval(cfg, low, seg, hr, hr_clip, emb, gap, world_path, sr_path, device, root / "eval")
+            return final_eval(cfg, low, seg, hr, hr_clip, emb, gap, world_path, sr_path, device, root / f"eval{tag}")
         return {}
 
 

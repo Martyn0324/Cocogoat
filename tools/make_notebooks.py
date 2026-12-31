@@ -110,7 +110,9 @@ display(Markdown(open('/content/drive/MyDrive/Cocogoat/runs/probe/report.md').re
 #    The first 3.5 h run (runs/task1) diverged after ~2.4 h; the fixed recipe (gamma floor 1.0, divergence guard,
 #    evaluation every 20 min) should start in a NEW folder, otherwise it would resume from the diverged weights.
 HOURS = 3.5
-RUN_DIR = '/content/drive/MyDrive/Cocogoat/runs/task1_v2'""",
+# Post-mortem rerun (fp32 critic head; logs logit_mean / pair_std): a NEW folder. runs/task1_v2 holds the run
+# that collapsed after ~9k steps: on that folder this run would be skipped or continue from collapsed weights.
+RUN_DIR = '/content/drive/MyDrive/Cocogoat/runs/task1_v3'""",
             """# 6) Training (resumes automatically after a disconnect). At the end both the final model and the best
 #    checkpoint seen during training are evaluated on 50k samples (G_ema_final.pt / G_ema_best.pt).
 !python -m cocogoat.tasks.task1_gan64 --dataset genshin --hours {HOURS} --run_dir {RUN_DIR}""",
@@ -148,6 +150,13 @@ for name in ['final.png', 'final_per_class.png', 'best.png', 'best_per_class.png
 #    extended later, so a test inside runs/task2 would block the full run there.
 VAE_HOURS, WM_HOURS = 0.75, 0.75
 RUN_ROOT = '/content/drive/MyDrive/Cocogoat/runs/task2'
+# Re-running after the post-mortem fixes: in Drive, rename '<RUN_ROOT>/shelter/wm' (e.g. to 'wm_run1') first.
+# The trained VAE is kept (its stage is already done) and the world model trains from scratch with the fixes:
+# the model only sees temporal positions that training supervised, and the best checkpoint is chosen on a
+# validation block cut from the end of the training frames (report_best_val.md).
+# World-model size/regularisation as JSON overrides of WorldModelConfig ('' = defaults: dim 384, depth 8,
+# 19M parameters, no dropout). The post-mortem proxy: dropout 0.1 lowered the held-out minimum and the late rise when the model memorises (postmortem/postmortem.md, Task 2).
+WM_OVERRIDE = '{"wm": {"dropout": 0.1}}'
 # World-model evaluation: EVAL_CONTEXT real frames are shown, then EVAL_HORIZON frames are generated (any length;
 # clips are rolled out in batches). A Shelter clip must have CONTEXT + HORIZON frames without a scene cut.
 EVAL_CONTEXT, EVAL_HORIZON = 64, 64
@@ -157,15 +166,19 @@ SHELTER_START_FRAME = 500
 GIF_CLIPS, GIF_FPS = 4, 8
 EVAL = f'--eval_context {EVAL_CONTEXT} --eval_horizon {EVAL_HORIZON} --gif_clips {GIF_CLIPS} --gif_fps {GIF_FPS}'""",
             """# 6) Colored Moving MNIST: VAE, then world model (resumes automatically after a disconnect)
-!python -m cocogoat.tasks.task2_world --dataset mmnist --vae_hours {VAE_HOURS} --wm_hours {WM_HOURS} --run_root {RUN_ROOT} {EVAL}""",
+!python -m cocogoat.tasks.task2_world --dataset mmnist --vae_hours {VAE_HOURS} --wm_hours {WM_HOURS} --run_root {RUN_ROOT} {EVAL} --override '{WM_OVERRIDE}'""",
             """# 7) Shelter (your anime music-video frames): VAE, then world model
-!python -m cocogoat.tasks.task2_world --dataset shelter --vae_hours {VAE_HOURS} --wm_hours {WM_HOURS} --run_root {RUN_ROOT} {EVAL} --start_frame {SHELTER_START_FRAME}""",
+!python -m cocogoat.tasks.task2_world --dataset shelter --vae_hours {VAE_HOURS} --wm_hours {WM_HOURS} --run_root {RUN_ROOT} {EVAL} --override '{WM_OVERRIDE}' --start_frame {SHELTER_START_FRAME}""",
             """# 8) Results
+import os
 from IPython.display import Image, Markdown, display
 for ds in ['mmnist', 'shelter']:
     run = f'{RUN_ROOT}/{ds}'
     try:
-        display(Markdown(f'## {ds}\\n' + open(f'{run}/wm/report.md').read()))
+        rep = f'{run}/wm/report_best_val.md'  # checkpoint chosen on validation, scored on test
+        if not os.path.exists(rep):
+            rep = f'{run}/wm/report.md'
+        display(Markdown(f'## {ds}\\n' + open(rep).read()))
         display(Image(f'{run}/vae/samples/recon_final.png'))
         display(Image(f'{run}/wm/samples/rollout_final.png'))
     except FileNotFoundError as exc:
@@ -226,7 +239,9 @@ for ds in ['mmnist', 'shelter']:
 #    Quick test: small budgets AND a separate folder (e.g. '.../runs/task3_test'): the finished VAE stage is not
 #    extended later. (Raising GAN_HOURS on the same RUN_DIR does continue the GAN's training.)
 VAE_HOURS, GAN_HOURS = 1.0, 3.0
-RUN_DIR = '/content/drive/MyDrive/Cocogoat/runs/task3'""",
+# Post-mortem rerun (R1/R2 weights held at 2.0 / 1.0): a NEW folder, so the VAE trains again with VAE_HOURS
+# (its LPIPS was still falling after 2 h: the post-mortem suggests the longest VAE budget you can afford).
+RUN_DIR = '/content/drive/MyDrive/Cocogoat/runs/task3_v2'""",
             """# 6) VAE, then latent GAN (resumes automatically after a disconnect)
 !python -m cocogoat.tasks.task3_latent_gan --dataset genshin --vae_hours {VAE_HOURS} --hours {GAN_HOURS} --run_dir {RUN_DIR}""",
             """# 7) Results
@@ -283,18 +298,36 @@ display(Image(f'{run}/sr/samples/sr_final.png'))""",
 #    Quick test: e.g. MAX_CLIPS = 100 with small budgets, in a separate folder (e.g. '.../runs/task5_test'):
 #    the finished VAE stage is not extended later. (Raising GAN_HOURS / SR_HOURS on the same RUN_DIR continues them.)
 MAX_CLIPS, VAE_HOURS, GAN_HOURS, SR_HOURS = 0, 1.5, 5.5, 2.0
-RUN_DIR = '/content/drive/MyDrive/Cocogoat/runs/task5'
+# Post-mortem rerun: a NEW folder, so the VAE trains again with VAE_HOURS (1.5 h gave 7,500 steps; its blur and
+# seams cap every frame: give it much longer) and the world GAN trains on the new VAE's latents.
+RUN_DIR = '/content/drive/MyDrive/Cocogoat/runs/task5_v2'
 # Frames generated by the world model: EVAL_HORIZON in periodic evaluations (after 4 real context frames),
 # VIDEO_FRAMES in the final videos.
-EVAL_HORIZON, VIDEO_FRAMES = 8, 24""",
+EVAL_HORIZON, VIDEO_FRAMES = 8, 24
+# Config overrides as JSON ('{}' = defaults), e.g. '{"sr_mapped_prob": 0.5}' (see cell 8).
+OVERRIDE = '{}'""",
             """# 6) Data, VAE, world-GAN, SR, evaluation + videos (resumes automatically after a disconnect)
-!python -m cocogoat.tasks.task5_world_gan --max_clips {MAX_CLIPS} --vae_hours {VAE_HOURS} --gan_hours {GAN_HOURS} --sr_hours {SR_HOURS} --run_dir {RUN_DIR} --eval_horizon {EVAL_HORIZON} --video_frames {VIDEO_FRAMES}""",
+!python -m cocogoat.tasks.task5_world_gan --max_clips {MAX_CLIPS} --vae_hours {VAE_HOURS} --gan_hours {GAN_HOURS} --sr_hours {SR_HOURS} --run_dir {RUN_DIR} --eval_horizon {EVAL_HORIZON} --video_frames {VIDEO_FRAMES} --override '{OVERRIDE}'""",
             """# 7) Results
 from IPython.display import Image, Markdown, Video, display
 run = RUN_DIR
 display(Markdown(open(f'{run}/eval/report.md').read()))
 display(Image(f'{run}/eval/samples/prompts_images.png'))
 display(Image(f'{run}/eval/videos/prompt0.gif'))""",
+            """# 8) Optional A/B of the SR stage's inputs (experimental, costs ~SR_HOURS more): after cell 6 has finished with
+#    OVERRIDE = '{}', set RUN_SR_AB = True and run this cell. A second SR stage in the same RUN_DIR trains half
+#    of each batch on the VAE's round trips of the frames (what the SR meets at generation) in sr_mapped/, then
+#    runs its own final evaluation in eval_mapped/; the VAE and world GAN are reused. Compare sr/ with
+#    sr_mapped/ (metrics.jsonl, kind sr_val: lpips_sr_mapped, lower is better) and eval/ with eval_mapped/
+#    (final_metrics.json: image_fid_1024).
+from IPython.display import Markdown, display
+RUN_SR_AB = False
+SR_ARM = '{"sr_mapped_prob": 0.5, "sr_tag": "mapped"}'
+if RUN_SR_AB:
+    base = f"python -m cocogoat.tasks.task5_world_gan --max_clips {MAX_CLIPS} --run_dir {RUN_DIR} --override '{SR_ARM}'"
+    get_ipython().system(f'{base} --stage sr --sr_hours {SR_HOURS}')
+    get_ipython().system(f'{base} --stage eval --eval_horizon {EVAL_HORIZON} --video_frames {VIDEO_FRAMES}')
+    display(Markdown(open(f'{RUN_DIR}/eval_mapped/report.md').read()))""",
         ],
     ),
 }

@@ -39,7 +39,9 @@ the CPU benches that produced the new measurements are in `bench/`.
    extended (raising VAE_HOURS on the old folder would reuse the 1.5 h VAE), and the world GAN must train on the
    new VAE's latents. Set VAE_HOURS well above 1.5 (it reached 7.5k steps; Task 3's VAE needed 39.5k to lose its
    seams and stop improving fast), then GAN_HOURS and SR_HOURS as before. The new folder repeats the data stage
-   (~15-25 min of download and decoding).
+   (~15-25 min of download and decoding). The SR validation now also scores decoder outputs (`lpips_sr_mapped`
+   against `lpips_bicubic_mapped`). If the SR's gain over bicubic there is much smaller than on the degraded
+   inputs (`lpips_sr` against `lpips_bicubic`), cell 8 runs the optional A/B of training the SR on them.
 4. **Task 1.** New `RUN_DIR` (default now `runs/task1_v3`: on `task1_v2` the finished run would be skipped, or
    with a larger budget continue from the collapsed weights), same settings. The run now logs the critic's logit
    level and pair spread (`logit_mean`, `pair_std`). If it collapses again, a drifting level points at precision

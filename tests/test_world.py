@@ -699,13 +699,27 @@ def test_task5_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(t5, "train_worldgan", watched)
     make_fake_clips(tmp_path / "clips", n=4, frames=60, size=(160, 96))
     run = tmp_path / "run"
-    t5.main(["--smoke", "--local_clips", str(tmp_path / "clips"), "--run_dir", str(run), "--device", "cpu",
-             "--override", '{"sr_mapped_prob": 0.5}'])
+    args = ["--smoke", "--local_clips", str(tmp_path / "clips"), "--run_dir", str(run), "--device", "cpu"]
+    t5.main(args)
     assert seen["calls"] > 0 and seen["max"] <= 2, seen
-    sr_val = [json.loads(line) for line in (run / "sr" / "metrics.jsonl").read_text().splitlines()]
-    sr_val = [r for r in sr_val if r.get("kind") == "sr_val"]  # SR inputs from the VAE round trip, scored too
-    assert sr_val and all(math.isfinite(r["lpips_sr_mapped"]) and math.isfinite(r["psnr_bicubic_mapped"])
-                          for r in sr_val)
+
+    def sr_vals(sub):  # the SR validation also scores inputs from the VAE round trip (a diagnostic)
+        rows = [json.loads(line) for line in (run / sub / "metrics.jsonl").read_text().splitlines()]
+        rows = [r for r in rows if r.get("kind") == "sr_val"]
+        assert rows and all(math.isfinite(r["lpips_sr_mapped"]) and math.isfinite(r["psnr_bicubic_mapped"])
+                            for r in rows)
+        return rows
+
+    sr_vals("sr")
+    # a second SR arm in the same folder (an A/B of sr_mapped_prob): its own sr_<tag>/ and eval_<tag>/, sharing
+    # the VAE and world GAN, and leaving the first arm as it was
+    first_sr = (run / "sr" / "sr.pt").read_bytes()
+    arm = ["--override", '{"sr_mapped_prob": 0.5, "sr_tag": "mapped"}']
+    t5.main(args + ["--stage", "sr"] + arm)
+    t5.main(args + ["--stage", "eval"] + arm)
+    sr_vals("sr_mapped")
+    assert (run / "sr" / "sr.pt").read_bytes() == first_sr
+    assert math.isfinite(json.loads((run / "eval_mapped" / "final_metrics.json").read_text())["image_fid_1024"])
     rows = [json.loads(line) for line in (run / "worldgan" / "metrics.jsonl").read_text().splitlines()]
     train = [r for r in rows if r.get("kind") == "train"]
     assert train and all(r["wm_mse_ctx"] > 0 and math.isfinite(r["wm_mse"]) for r in train)
