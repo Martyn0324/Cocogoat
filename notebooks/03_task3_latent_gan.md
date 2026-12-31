@@ -47,9 +47,11 @@ FID, KID, precision and recall of `Dec(G(z))` are measured against:
 ## After the post-mortem (December 2026)
 
 The image critic diverged once its R1/R2 weight decayed (gamma 2 -> 0.2), and training stalled from 11.8k steps:
-gamma_img = 2.0 and gamma_lat = 1.0 are now held constant (the default). The VAE decoder caps FID against real
-images, so retrain in a new `RUN_DIR` with the longest VAE budget you can afford, keeping the VAE's adversarial
-weight at 0.1 (`postmortem/postmortem.md`, Task 3). The VAE's decoder now up-samples by resize-convolution
-(`up="resize"`). On a 64 px bench it had no latent-cell seams and was sharper than the old sub-pixel decoder, at
-equal steps and at equal compute. The best periodic checkpoint is now exported with a full 50k evaluation (`gan/G_ema_best.pt`,
-`gan/samples/best.png`); the final evaluation no longer competes with it for "best".
+gamma_img = 2.0 and gamma_lat = 1.0 are now held constant (the default). On a small CPU latent-GAN bench the decayed
+schedule stalled at the same point of its schedule (~75%) and ended 6% behind the held one. The VAE decoder caps
+FID against real images, so retrain in a new `RUN_DIR` with the longest VAE budget you can afford, keeping the
+VAE's adversarial weight at 0.1 (`postmortem/postmortem.md`, Task 3). The VAE's decoder now up-samples by
+resize-convolution (`up="resize"`). On a 64 px bench it had no latent-cell seams and was sharper than the old
+sub-pixel decoder, at equal steps and at equal compute. The best periodic checkpoint is now exported with a full
+50k evaluation (`gan/G_ema_best.pt`, `gan/samples/best.png`); the final evaluation no longer competes with it for
+"best".
