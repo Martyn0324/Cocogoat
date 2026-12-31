@@ -291,6 +291,49 @@ def slide_rollout(g_wm, ctx_z: torch.Tensor, steps: int, c: torch.Tensor | None,
     return torch.cat(preds, dim=1)
 
 
+def fixed_train_latents(bank, length: int, n: int, encode=None, seed: int = 1) -> torch.Tensor | None:
+    """(n', length, C, h, w) float32 latents of up to ``n`` distinct training clips (n' = min(n, clips available)),
+    the same in every session: drawn with their own generator, so the training stream is not touched, and without
+    mirror images. ``bank``: a LatentClipBank, or a ClipBank of pixel frames with ``encode`` ((B,T,3,H,W) ->
+    (B,T,C,h,w) latents), applied 16 clips at a time. None when no clip of ``length`` frames exists."""
+    starts = bank.valid_starts(length)
+    if len(starts) == 0:
+        return None
+    g = torch.Generator().manual_seed(seed)
+    sel = starts.cpu()[torch.randperm(len(starts), generator=g)[:n]].to(starts.device)
+    idx = sel[:, None] + torch.arange(length, device=starts.device)[None]
+    if encode is None:
+        return bank.z[idx, 0].float()
+    return torch.cat([encode(bank.to_float(bank.frames[idx[i:i + 16]])) for i in range(0, len(idx), 16)]).float()
+
+
+def fit_shrink(z: torch.Tensor, ctx: int) -> torch.Tensor:
+    """(H,) least-squares factors alpha_k for predicting frame ctx - 1 + k of each clip as alpha_k x its last
+    context frame, from ``z`` (N, ctx + H, C, h, w): latents of TRAINING clips (fixed_train_latents)."""
+    last, y = z[:, ctx - 1:ctx].float(), z[:, ctx:].float()
+    return (last * y).sum(dim=(0, 2, 3, 4)) / last.square().sum().clamp_min(1e-12)
+
+
+def latent_baselines(preds: torch.Tensor, gt: torch.Tensor, last: torch.Tensor, alpha: torch.Tensor) -> dict:
+    """Per-horizon diagnostics (lists of H floats) for a world model's latent predictions.
+
+    The latents are normalised (mean 0, variance ~1), so predicting the mean latent (zeros) scores ~1 at every
+    horizon, below copying the last frame once copy's error passes 1, and the shrunken copy alpha_k x last beats
+    copying at every horizon. Both render as fading frames: the Task 5 rehearsal's capped arm beat copy that way
+    while its predicted digits faded to black (its decoder renders 0.8 x a latent at 7.5% of its brightness). So
+    "below copy" does not show learned motion; below the shrunken copy with an energy ratio near 1 does.
+    zero_latent_mse: the zeros prediction; shrunk_copy_latent_mse: alpha_k x last (``alpha`` from fit_shrink);
+    wm_latent_energy: E[preds^2] / E[gt^2] (1 keeps the real frames' energy, alpha^2 for the shrunken copy, 0 for
+    the mean). ``preds``, ``gt``: (B, H, C, h, w); ``last``: (B, 1, C, h, w); ``alpha``: (H,)."""
+    dims = (0, 2, 3, 4)
+    gt = gt.float()
+    e_gt = gt.square().mean(dim=dims)
+    shrunk = alpha.to(gt.device).float().view(1, -1, 1, 1, 1) * last.float()
+    return {"zero_latent_mse": e_gt.tolist(),
+            "shrunk_copy_latent_mse": (shrunk - gt).square().mean(dim=dims).tolist(),
+            "wm_latent_energy": (preds.float().square().mean(dim=dims) / e_gt.clamp_min(1e-12)).tolist()}
+
+
 def context_mse(extra: dict) -> torch.Tensor:
     """MSE of the world model's teacher-forced predictions inside the real context (outputs 0..ctx-2).
 
@@ -561,6 +604,14 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                 real_feats["f"] = np.concatenate(fs)
             return real_feats["f"]
 
+        shrink = {}
+
+        def shrink_alpha():  # fitted once per session on fixed training clips (no draw from the training stream)
+            if "alpha" not in shrink:
+                zt = fixed_train_latents(bank, cfg.ctx + H, 128, None if cfg.precompute_latents else encode)
+                shrink["alpha"] = None if zt is None else fit_shrink(zt, cfg.ctx)
+            return shrink["alpha"]
+
         @torch.no_grad()
         def evaluate(tag):
             nonlocal best
@@ -589,6 +640,10 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                 copy = z[:, cfg.ctx - 1:cfg.ctx].expand_as(gt)
                 m["wm_latent_mse"] = (preds - gt).square().mean(dim=(0, 2, 3, 4)).tolist()
                 m["copy_latent_mse"] = (copy - gt).square().mean(dim=(0, 2, 3, 4)).tolist()
+                alpha = shrink_alpha()
+                if alpha is not None:  # baselines that latent MSE flatters, and the energy ratio (latent_baselines)
+                    m.update(latent_baselines(preds, gt, z[:, cfg.ctx - 1:cfg.ctx], alpha))
+                    m[f"wm_latent_energy_t{H}"] = m["wm_latent_energy"][-1]
                 xp, xg = decode_nograd(preds[:, -1]), decode_nograd(gt[:, -1])
                 m[f"wm_psnr_t{H}_vs_decoded_gt"] = float(psnr(xp, xg).mean())
                 pf = feat(xp).cpu().numpy()

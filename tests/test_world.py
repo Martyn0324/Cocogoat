@@ -958,6 +958,10 @@ def test_task5_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
     rows = [json.loads(line) for line in (run / "worldgan" / "metrics.jsonl").read_text().splitlines()]
     train = [r for r in rows if r.get("kind") == "train"]
     assert train and all(r["wm_mse_ctx"] > 0 and math.isfinite(r["wm_mse"]) for r in train)
+    evals = [r for r in rows if r.get("kind") == "eval" and "wm_latent_mse" in r]
+    keys = ("zero_latent_mse", "shrunk_copy_latent_mse", "wm_latent_energy")  # test_task5_latent_baselines_...
+    assert evals and all(len(r[k]) == len(r["wm_latent_mse"]) and all(map(math.isfinite, r[k]))
+                         for r in evals for k in keys)
     assert (run / "worldgan" / "world_gan.pt").exists()
     final = json.loads((run / "eval" / "final_metrics.json").read_text())
     assert math.isfinite(final["image_fid_1024"]) and "video_mean_abs_frame_diff_256" in final
@@ -1435,3 +1439,68 @@ def test_vae_adversarial_backward_matches_the_reference_with_one_pass_through_lp
     assert torch.allclose(w, w_ref, rtol=1e-5) and float(w) > 0
     for k, p in vae.named_parameters():
         assert torch.allclose(p.grad, ref[k], rtol=1e-5, atol=1e-8), (k, (p.grad - ref[k]).abs().max())
+
+
+def test_task5_latent_baselines_expose_shrinkage_toward_the_mean():
+    """Latent MSE flatters a world model whose predictions shrink toward the mean latent: in a normalised latent
+    space, predicting zeros scores ~1 at every horizon and alpha_k * (last context frame) beats copying it at every
+    horizon (the Task 5 rehearsal's capped arm beat copy that way while its frames faded to black). The evaluation
+    therefore logs the zero and shrunken-copy baselines, alpha_k fitted on training clips, and the energy ratio
+    E[pred^2] / E[gt^2]. Checked on an AR(1) latent process z_{t+1} = rho z_t + sqrt(1 - rho^2) eps (unit variance),
+    where alpha_k = rho^k, the shrunken copy's MSE is 1 - rho^(2k) and copy's is 2 (1 - rho^k)."""
+    import cocogoat.tasks.task5_world_gan as t5
+
+    g = torch.Generator().manual_seed(0)
+    n, ctx, H, rho = 4000, 4, 8, 0.8
+    frames = [torch.randn(n, 4, 2, 2, generator=g)]
+    for _ in range(ctx + H - 1):
+        frames.append(rho * frames[-1] + math.sqrt(1 - rho ** 2) * torch.randn(n, 4, 2, 2, generator=g))
+    z = torch.stack(frames, 1)
+    train, held = z[:3000], z[3000:]
+    alpha = t5.fit_shrink(train, ctx)
+    k = torch.arange(1, H + 1, dtype=torch.float32)
+    assert alpha.shape == (H,) and torch.allclose(alpha, rho ** k, atol=0.03), alpha
+    gt, last = held[:, ctx:], held[:, ctx - 1:ctx]
+    for preds, energy in ((gt, 1.0), (torch.zeros_like(gt), 0.0), (0.5 * last.expand_as(gt), 0.25)):
+        m = t5.latent_baselines(preds, gt, last, alpha)
+        assert set(m) == {"zero_latent_mse", "shrunk_copy_latent_mse", "wm_latent_energy"}
+        assert all(len(v) == H for v in m.values())
+        assert np.allclose(m["wm_latent_energy"], energy, atol=0.06), m["wm_latent_energy"]
+    zero, shrunk = np.array(m["zero_latent_mse"]), np.array(m["shrunk_copy_latent_mse"])
+    copy = (last - gt).square().mean(dim=(0, 2, 3, 4)).numpy()
+    assert np.allclose(zero, gt.square().mean(dim=(0, 2, 3, 4)).numpy(), atol=1e-6)
+    assert np.allclose(shrunk, 1 - rho ** (2 * k.numpy()), atol=0.06), shrunk
+    assert np.allclose(copy, 2 * (1 - rho ** k.numpy()), atol=0.08), copy
+    assert (shrunk < copy).all() and (shrunk < zero + 0.02).all()
+
+
+def test_task5_fixed_train_latents_are_the_same_every_session_and_leave_the_random_stream_alone():
+    """The shrinkage factor is fitted on training clips drawn with their own generator: the same clips in every
+    session (a resumed run logs comparable baselines) and no draw from the training stream (root cause 9 in the
+    post-mortem: an evaluation that drew from it shifted the batches after every resume). A pixel ClipBank (encoded
+    on the fly) and a LatentClipBank over the same frames give the same latents (the unmirrored copy)."""
+    import cocogoat.tasks.task5_world_gan as t5
+    from cocogoat.data.video import LatentClipBank
+
+    rng = np.random.default_rng(0)
+    frames = rng.integers(0, 256, (5 * 10, 8, 8, 3), dtype=np.uint8)
+    seg = np.repeat(np.arange(5), 10)
+
+    def encode(x):  # (B,3,H,W) -> (B,2,2,2): a fixed linear map, any deterministic encoder will do
+        return torch.nn.functional.avg_pool2d(x, 4)[:, :2]
+
+    pix, lat = ClipBank(frames, seg, "cpu"), LatentClipBank(frames, seg, encode, "cpu", dtype=torch.float32)
+
+    def enc_clips(x):  # (B,T,3,H,W) -> (B,T,C,h,w)
+        return encode(x.flatten(0, 1)).view(*x.shape[:2], 2, 2, 2)
+
+    state = torch.get_rng_state()
+    a = t5.fixed_train_latents(pix, 6, 7, enc_clips)
+    b = t5.fixed_train_latents(pix, 6, 7, enc_clips)
+    c = t5.fixed_train_latents(lat, 6, 7, None)
+    assert torch.equal(torch.get_rng_state(), state)
+    assert a.shape == (7, 6, 2, 2, 2) and torch.equal(a, b)
+    assert torch.allclose(a, c, atol=1e-6)
+    starts = pix.valid_starts(6)
+    assert len(t5.fixed_train_latents(pix, 6, 10 ** 6, enc_clips)) == len(starts)  # at most every clip once
+    assert t5.fixed_train_latents(pix, 11, 7, enc_clips) is None  # no segment holds 11 frames
