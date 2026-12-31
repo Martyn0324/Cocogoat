@@ -166,9 +166,11 @@ class Task5Config:
     gamma_T: tuple = (1.0, 0.1)
     mse_weight: tuple = (1.0, 0.05)        # world-model regression anchor, decays as critics take over
     # > 0: the critics' gradient on the world model's predicted frames (D_lat's and D_T's terms) is scaled down,
-    # when larger, to wm_adv_cap x the norm of the rollout MSE's (unweighted) gradient on the same frames. 0 = off.
-    # In a CPU rehearsal (postmortem/bench/t5_rehearsal.py) the critics' gradient was ~3x the MSE's and the
-    # temporal critic's pointed against it (cosine -0.38): the world model never left "copy the last frame".
+    # when larger, to wm_adv_cap x the norm of the MSE anchor's gradient on the same frames, as weighted
+    # (mse_weight x rollout MSE), so the critics never outweigh the anchor by more than wm_adv_cap, however far
+    # mse_weight has decayed. 0 = off. In a CPU rehearsal (postmortem/bench/t5_rehearsal.py) the critics'
+    # gradient was ~3x the MSE's and the temporal critic's pointed against it (cosine -0.38): the world model
+    # never left "copy the last frame".
     wm_adv_cap: float = 0.0
     ot_weight: tuple = (0.1, 0.01)
     ctx_noise: float = 0.05
@@ -642,8 +644,9 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             mse = (extra["preds"] - extra["target"]).square().mean()
             mse_ctx = context_mse(extra)
             ot = (extra["zi"] - extra["noise"]).square().mean()
-            if cfg.wm_adv_cap > 0:
-                cap_adversarial_scale(adv, extra["preds_adv"], mse, extra["preds"], cfg.wm_adv_cap, adv_scale)
+            if cfg.wm_adv_cap > 0:  # reference: the anchor's gradient as weighted in the loss below
+                cap_adversarial_scale(adv, extra["preds_adv"], mse_w * mse, extra["preds"], cfg.wm_adv_cap,
+                                      adv_scale)
             loss = adv + mse_w * (mse + mse_ctx) + ot_w * ot
             opt_G.zero_grad(set_to_none=True)
             loss.backward()

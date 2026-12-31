@@ -1237,17 +1237,30 @@ def test_task5_world_gan_applies_the_adversarial_cap(tmp_path, monkeypatch):
 
     monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", recording_clip)
 
-    def run(name, steps, cap):
+    def run(name, steps, cap, mse_weight=None):
         cfg = t5.smoke_config(t5.Task5Config())
         cfg.max_steps, cfg.gan_hours, cfg.wm_adv_cap = steps, 100.0, cap
+        cfg.mse_weight = mse_weight or cfg.mse_weight
         torch.manual_seed(0)
         t5.train_worldgan(cfg, vae_path, low, seg, emb, torch.device("cpu"), tmp_path / name)
         return cfg
 
-    cfg = run("capped", 2, 1e-3)
+    refs, cap_fn = [], t5.cap_adversarial_scale
+
+    def recording_cap(adv, preds_adv, mse, preds, cap, holder):  # the reference the stage passes
+        refs.append(float(mse))
+        return cap_fn(adv, preds_adv, mse, preds, cap, holder)
+
+    monkeypatch.setattr(t5, "cap_adversarial_scale", recording_cap)
+    cfg = run("capped", 2, 1e-3, mse_weight=(0.5, 0.5))
     rows = [json.loads(line) for line in open(tmp_path / "capped" / "metrics.jsonl")]
-    scales = [r["wm_adv_scale"] for r in rows if r.get("kind") == "train"]
+    train_rows = [r for r in rows if r.get("kind") == "train"]
+    scales = [r["wm_adv_scale"] for r in train_rows]
     assert len(scales) == 2 and all(0.0 < v < 1.0 for v in scales), scales
+    # the reference is the MSE anchor as weighted in the loss (mse_weight x rollout MSE), not the bare MSE
+    assert all(abs(r["mse_w"] - 0.5) < 1e-9 for r in train_rows)
+    for r, ref in zip(train_rows, refs):
+        assert abs(ref - r["mse_w"] * r["wm_mse"]) < 1e-5 * max(1.0, ref), (ref, r["mse_w"], r["wm_mse"])
     n_img = len(list(LatentGenerator(cfg.G_img).parameters()))  # opt_G clips G_img's parameters, then G_wm's
     grads.clear()
     run("vanishing", 1, 1e-12)

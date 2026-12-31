@@ -188,6 +188,9 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   (image_fid_256) no worse than the control's final value by more than 10% (the cap changes only the world
   model's gradients). Pass (b)-(d) -> recommend wm_adv_cap 1.0 for Colab (default on, with a test); fail (c) or
   (d) -> report the trade-off and keep it off by default; fail (b) -> back to root-cause investigation.
+  Changed at ~19:00 UTC, before the arm started: the cap's reference is now the MSE anchor as weighted
+  (mse_weight x rollout MSE), not the bare MSE. Reason (no result seen): mse_weight decays 1.0 -> 0.05, so a cap
+  on the bare MSE lets the critics outweigh the anchor ~20:1 by the end, the regime that stalled the control.
 
 ## Noted, not acted on
 - data/images.py load_array_images caches `<stem>_u8.npy` by file name only (local and Drive caches): a dataset
