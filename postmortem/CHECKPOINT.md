@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~11:40 UTC)
+# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~12:20 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -62,14 +62,17 @@ dd712f4 vae_cost.py --task 3: Task 3's VAE critic phase was +56% FLOPs (+41% wit
 leaves one Kineto thread, hence a new fork warning in the suite (harmless).
 c01429d resize decoder for Tasks 3/5 + load_compatible pre-check (see V_resize below) + Task 3 smoke test.
 9341581 report cost line. 9357f6c `SRConfig.up` ("subpixel" default, "resize" option; same FLOPs, tested) and
-sr_bench --up / seam ratios / reseed / final.pt. NEXT COMMIT (this checkpoint's): transitional conditioning in
-Task 1: `Task1Config.cond_transition` (default (), notebook OVERRIDE sets [0.1, 0.3]); Generator.cond_scale
+sr_bench --up / seam ratios / reseed / final.pt. 55ae198 transitional conditioning in Task 1: `Task1Config.cond_transition` (default (), notebook OVERRIDE sets [0.1, 0.3]); Generator.cond_scale
 (non-persistent buffer: no state_dict change, so Task 4 checkpoints still load through load_compatible);
 Discriminator.two_branch (returns [psi, class score]); AdversarialTrainer: [B, 2] logits -> L_uc + w L_c with
 CriticSlot.class_weight, GP and gap/pair_std/logit_mean on psi + w*class, logs d_loss_uc / d_loss_c; other shapes
 assert. best/final checkpoints store cond_scale; finalize_best restores it. Tests: 3 unit + Task 1 e2e smoke
 (first Task 1 end-to-end test); 5 mutations caught. torch.compile (aot_eager, inductor; CPU) follows the
 in-place buffer with one frame.
+NEXT COMMIT (this checkpoint's): Tasks 1 and 3 final evaluations use track_best=False (a 50k final FID beat 10k
+periodic ones by sample-count bias alone and replaced best_G_ema.pt; reproduced in the smoke tests with
+eval_n 32 / final_eval_n 128, mutation-checked); Task 3 finalize_best (G_ema_best.pt, samples/best*.png,
+summary["best"]); notebook 03 shows best*.png; bench: vae_bench --reseed, seam_check cells f..2. Suite: 83 passed.
 Full suite after 2e1bc7f: 74 passed (203 s, OMP_NUM_THREADS=1); after 9357f6c: 79 passed. Run tests with
 OMP_NUM_THREADS=1 while benches run: with default threads one smoke test took 155 s instead of 12 s.
 
@@ -96,6 +99,12 @@ running in the priority order of $S/cpu_prio.txt; one-off python processes take 
   (128) and say so in the report (Task 5 review, "Image quality" item 2); if not, say that.
 Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 1000, t5ctx (4 runs).
 
+- t3/V8_sub and t3/V8_res (vae_bench, f8 = Task 3's latent shape 8x8x16: --channels 32,64,128,128 --blocks
+  1,1,1,1, else V0's args, --reseed 1, --up subpixel / resize). $S/v8_watch.sh (log $S/v8_watch.log; in
+  relaunch.sh) starts them once L_hold and L_def have exited, snapshots steps 1000/2000 into t3/V8_*_s<step>/
+  with seams.json (cells 8, 4, 2), stops each at 2000. Question: does the f4 result (resize sharper, no seams)
+  transfer to f8, the latent shape Tasks 3 and 5 use? Compare psnr/lpips/fd at equal steps (compute differs
+  by the decoder's up-sampling cost: see vae_cost.py --up) and the seam ratios.
 - t4/S_sub and t4/S_res (sr_bench, 2000 steps, eval every 500, --up subpixel / resize; same training stream:
   the bench reseeds after building the net). Lowest priority in cpu_prio.txt, started 11:15 UTC (paused until a
   slot frees). No resume support: after a worker restart, start them again from scratch (same command; see

@@ -322,7 +322,7 @@ def train_latent_gan(cfg: Task3Config, vae_path: Path, images: np.ndarray, label
                 z_fake, _ = generate(G_ema.model, b, c)
                 return decode(z_fake).float().clamp(-1, 1)
 
-        def evaluate(n: int, tag: str) -> dict:
+        def evaluate(n: int, tag: str, track_best: bool = True) -> dict:
             nonlocal best_fid
             t0 = time.time()
             ev = get_evaluator("real")
@@ -338,10 +338,34 @@ def train_latent_gan(cfg: Task3Config, vae_path: Path, images: np.ndarray, label
             rd.log_metrics(kind="eval", **m)
             rd.print(f"[eval {tag}] " + " ".join(f"{k}={v:.4g}" if isinstance(v, float) else f"{k}={v}"
                                                  for k, v in m.items()))
-            if m["fid"] < best_fid:
+            if track_best and m["fid"] < best_fid:
                 best_fid = m["fid"]
                 torch.save({"G_ema": G_ema.state_dict(), "config": dataclasses.asdict(cfg), "metrics": m},
                            rd.path / "ckpt" / "best_G_ema.pt")
+            return m
+
+        def finalize_best() -> dict | None:
+            """Full evaluation of the best periodic checkpoint; exports G_ema_best.pt and its sample grids."""
+            best_path = rd.path / "ckpt" / "best_G_ema.pt"
+            if not best_path.exists():
+                return None
+            best = torch.load(best_path, map_location="cpu", weights_only=False)
+            current = {k: v.clone() for k, v in G_ema.state_dict().items()}
+            G_ema.load_state_dict(best["G_ema"])
+            m = evaluate(cfg.final_eval_n, "best", track_best=False)
+            m["periodic_fid"] = best["metrics"].get("fid")
+            m.update({k: best["metrics"][k] for k in ("step", "kimg", "hours") if k in best["metrics"]})
+            torch.save({"G_ema": best["G_ema"], "config": dataclasses.asdict(cfg), "num_classes": num_classes,
+                        "label_source": label_source, "vae_path": str(vae_path), "metrics": m},
+                       rd.path / "G_ema_best.pt")
+            with torch.no_grad(), autocast(device, cfg.amp):
+                save_grid(decode(G_ema.model(fixed_z, fixed_zg, fixed_c)).float().clamp(-1, 1),
+                          rd.path / "samples" / "best.png")
+                if num_classes:
+                    cls = torch.randperm(num_classes, device=device)[:16].repeat_interleave(8)
+                    zz, _ = generate(G_ema.model, len(cls), cls)
+                    save_grid(decode(zz).float().clamp(-1, 1), rd.path / "samples" / "best_per_class.png", nrow=8)
+            G_ema.load_state_dict(current)
             return m
 
         def checkpoint():
@@ -451,7 +475,10 @@ def train_latent_gan(cfg: Task3Config, vae_path: Path, images: np.ndarray, label
                 clock.start()
         clock.pause()
         checkpoint()
-        final = evaluate(cfg.final_eval_n, "final")
+        # The final evaluation does not compete for "best" (more samples than the periodic ones, and FID falls with
+        # the sample count); the best periodic checkpoint gets its own full evaluation and export.
+        final = evaluate(cfg.final_eval_n, "final", track_best=False)
+        best_m = finalize_best()
         with torch.no_grad(), autocast(device, cfg.amp):
             save_grid(decode(G_ema.model(fixed_z, fixed_zg, fixed_c)).float().clamp(-1, 1),
                       rd.path / "samples" / "final.png")
@@ -467,8 +494,8 @@ def train_latent_gan(cfg: Task3Config, vae_path: Path, images: np.ndarray, label
             import json
 
             vae_metrics = json.loads(vm.read_text())
-        summary = {"final": final, "vae": {k: vae_metrics.get(k) for k in ("psnr", "ssim", "lpips", "rfid", "seam_v",
-                                                                         "seam_h")},
+        summary = {"final": final, "best": best_m,
+                   "vae": {k: vae_metrics.get(k) for k in ("psnr", "ssim", "lpips", "rfid", "seam_v", "seam_h")},
                    "decoded_real_seams": seams_real,
                    "steps": step, "kimg": nimg / 1000, "hours": clock.now() / 3600, "num_classes": num_classes,
                    "label_source": label_source, "budget_hours": cfg.hours}
@@ -476,12 +503,15 @@ def train_latent_gan(cfg: Task3Config, vae_path: Path, images: np.ndarray, label
         (rd.path / "report.md").write_text(summarize_metrics_md(
             "Task 3 - latent GAN final metrics",
             {**{k: v for k, v in final.items() if not isinstance(v, str)},
+             **({f"best_{k}": v for k, v in best_m.items() if not isinstance(v, str)} if best_m else {}),
              **{f"vae_{k}": v for k, v in summary["vae"].items() if v is not None}},
             ["fid/kid/precision/recall: Dec(G(z)) vs real images; vs_decoded_*: vs VAE reconstructions; "
              "vae_rfid: reconstruction floor.",
              "seam_v / seam_h: jump across latent-cell edges / jump elsewhere (vertical / horizontal seams; "
              f"1.0 = none). Decoded reals: {seams_real['seam_v']:.2f} / {seams_real['seam_h']:.2f}.",
-             "Samples: samples/final.png, samples/final_per_class.png"]))
+             "Final model: samples/final.png, samples/final_per_class.png; weights: G_ema_final.pt",
+             "Best periodic checkpoint (re-evaluated on the final sample count): samples/best.png, "
+             "samples/best_per_class.png; weights: G_ema_best.pt"]))
         rd.mark_done(summary)
         rd.print("DONE")
         return summary

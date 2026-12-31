@@ -66,6 +66,9 @@ def main():
     ap.add_argument("--eval_every", type=int, default=1000)
     ap.add_argument("--threads", type=int, default=1)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--reseed", type=int, default=0,
+                    help="1: reseed after building the models, so arms that differ only in architecture (e.g. --up) "
+                         "train on the same batches (off by default: the earlier arms ran without it)")
     ap.add_argument("--crop", type=int, default=0,
                     help="train on independent random crops of this size (0 = whole images; the critic is built at "
                          "the crop size, from the same per-resolution widths); evaluation always uses whole images")
@@ -113,6 +116,8 @@ def main():
     critic = PixelCritic(D, "translation,cutout", 0.3)
     slot = CriticSlot("vaeD", critic, opt_D, gamma=args.gamma)
     trainer = AdversarialTrainer([slot], torch.device("cpu"), amp=False, reg_every=4)
+    if args.reseed:
+        torch.manual_seed(args.seed + 1)
 
     @torch.no_grad()
     def evaluate(step):

@@ -115,7 +115,7 @@ classes) was 1.2-1.3 in both arms from step 1,500 on, and never below 0.99.
    (`cond_transition`, tested; the critic's two branches are logged as `img/d_loss_uc` / `img/d_loss_c`).
 
 **Fix and expected result.** The best checkpoint is exported (G_ema_best.pt, FID 40.3), so the run's best result
-is never lost. The next run has the fp32 head (against 1) and, as the notebook now sets it, transitional
+is never lost (a flaw that could let a slightly worse final model replace it is fixed: Cross-cutting fixes). The next run has the fp32 head (against 1) and, as the notebook now sets it, transitional
 conditioning (against 3); `OVERRIDE = '{}'` turns the latter off. Expected: training past 9k steps without
 collapse, FID below 40. If it still collapses, neither change was enough and the blind spot (2) remains, with
 `--mbstd_same_class` as its candidate fix (bench only so far); the logged level, pair spread and class-branch loss
@@ -245,6 +245,7 @@ noise only: one training run per arm).
 **Expected result.** With the held gamma, the run should keep improving after 12k steps instead of stalling
 (FID vs decoded reals below its 27.1). FID vs reals stays limited by the decoder; the resize decoder and a longer
 VAE budget should lower that floor (the VAE's rFID, 33.3 on Colab). By how much is not measured at Task 3's scale.
+The best periodic checkpoint is now exported with a 50k evaluation (G_ema_best.pt), as in Task 1.
 
 ## Task 4: 1024 px GAN (base 256 px + super-resolution)
 
@@ -553,6 +554,12 @@ motion's conditioning together: expression, colours, strokes and background cann
 - VAE stage (`train_vae`, shared by Tasks 2, 3 and 5): the adaptive weight no longer repeats the backward
   passes through LPIPS-VGG and the critic (`vae_backward`; tested: the same weight and gradients). Steps with
   the critic on cost 425 instead of 469 GFLOPs per 256 px image (Task 5 review, "Image quality" item 2).
+- Best checkpoints (Tasks 1 and 3): the final evaluation (50k samples) no longer competes with the periodic ones
+  (10k) for "best". FID falls with the sample count (Task 1 on Colab: 42.2 at 10k vs 40.3 at 50k for one
+  checkpoint), so a final model up to about that much worse could replace the best checkpoint (reproduced in
+  the smoke tests with 32 vs 128 samples: the final took the best's place). Both are now exported with full
+  evaluations; Task 3 gains Task 1's export of the best checkpoint (G_ema_best.pt, samples/best*.png). Task 4
+  compares at equal sample counts and was not affected.
 - Tasks 4 and 5: a second feature space for the final Frechet distance (CLIP B/32, `fd_clip_1024`), since
   Inception FID can move with ImageNet class statistics alone (Task 4, measurement caveat). Task 4 now also has
   an end-to-end smoke test.

@@ -254,8 +254,11 @@ from IPython.display import Image, Markdown, display
 run = RUN_DIR
 display(Markdown(open(f'{run}/gan/report.md').read()))
 display(Image(f'{run}/vae/samples/recon_final.png'))
-display(Image(f'{run}/gan/samples/final.png'))
-display(Image(f'{run}/gan/samples/final_per_class.png'))""",
+for name in ['final.png', 'final_per_class.png', 'best.png', 'best_per_class.png']:  # best*: best periodic checkpoint
+    try:
+        display(Markdown(f'**{name}**'), Image(f'{run}/gan/samples/{name}'))
+    except FileNotFoundError:
+        pass""",
         ],
     ),
 

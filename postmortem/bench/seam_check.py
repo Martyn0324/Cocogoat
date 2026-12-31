@@ -2,8 +2,8 @@
 
 Usage: python seam_check.py <run_dir>/resume.pt [more.pt ...] --data <images.npy>
 Each .pt is a vae_bench resume.pt (its args.json is read from the same folder). Prints seam_v/seam_h at the latent
-cell (= downsampling factor) and at half the cell (the 2x2 blocks of the last ResidualUp), for reconstructions and
-for the real images (natural images score ~1.0).
+cell (= downsampling factor) and at every halving of it down to 2 px (the 2x2 blocks of each up-sampling stage; the
+last stage's are 2 px), for reconstructions and for the real images (natural images score ~1.0).
 """
 import argparse, json, sys
 from pathlib import Path
@@ -41,7 +41,7 @@ def main():
             rec = torch.cat([vae.decode(vae.encode(x[i:i + 64])[0]) for i in range(0, len(x), 64)]).clamp(-1, 1)
         f = vae.cfg.downsample
         row = {"ckpt": str(p), "step": step}
-        for cell in (f, f // 2):
+        for cell in [f >> i for i in range(f.bit_length()) if f >> i >= 2]:  # f, f/2, ..., 2
             for name, img in (("rec", rec), ("real", x)):
                 s = seam_ratio(img, cell)
                 row[f"{name}_c{cell}"] = [round(s["seam_v"], 3), round(s["seam_h"], 3)]

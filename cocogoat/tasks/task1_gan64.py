@@ -458,7 +458,10 @@ def run(cfg: Task1Config) -> dict:
 
         # ---- final evaluation ----
         n_final = cfg.final_eval_n
-        final = evaluate(n_final, "final")
+        # The final evaluation does not compete for "best": it uses more samples than the periodic ones, and FID
+        # falls with the sample count (Colab: 42.2 at 10k vs 40.3 at 50k for one checkpoint), so a worse final model
+        # could replace the best one. Both are exported with full evaluations.
+        final = evaluate(n_final, "final", track_best=False)
         best_m = finalize_best()
         torch.save({"G_ema": G_ema.state_dict(), "config": dataclasses.asdict(cfg), "num_classes": num_classes,
                     "label_source": label_source, "cond_scale": G_ema.model.cond_scale.item()},

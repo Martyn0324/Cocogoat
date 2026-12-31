@@ -568,7 +568,8 @@ def test_tasks_3_and_5_train_resize_vaes_and_saved_vaes_keep_their_up_sampler(tm
 
 def test_task1_smoke_run_with_transitional_conditioning_goes_end_to_end(tmp_path, monkeypatch):
     """Class-conditional run with the class phased in: trains, evaluates, and exports the best checkpoint with the
-    class scale it was evaluated at (the scale is not part of the weights)."""
+    class scale it was evaluated at (the scale is not part of the weights). The final evaluation uses 4x the
+    periodic sample count (as on Colab: 50k vs 10k) and must not replace the best periodic checkpoint."""
     import json
 
     import numpy as np
@@ -580,7 +581,7 @@ def test_task1_smoke_run_with_transitional_conditioning_goes_end_to_end(tmp_path
     np.save(arr, np.random.default_rng(0).integers(0, 256, (96, 64, 64, 3), dtype=np.uint8))
     run = tmp_path / "task1_smoke"
     t1.main(["--smoke", "--dataset", "array", "--data_path", str(arr), "--num_clusters", "4", "--run_dir", str(run),
-             "--device", "cpu", "--override", '{"cond_transition": [0.0, 1.0]}'])
+             "--device", "cpu", "--override", '{"cond_transition": [0.0, 1.0], "eval_n": 32, "final_eval_n": 128}'])
     summary = json.loads((run / "final_metrics.json").read_text())
     assert summary["num_classes"] == 4 and np.isfinite(summary["final"]["fid"])
     logs = [json.loads(line) for line in (run / "metrics.jsonl").read_text().splitlines()]
@@ -590,6 +591,7 @@ def test_task1_smoke_run_with_transitional_conditioning_goes_end_to_end(tmp_path
     best = torch.load(run / "ckpt" / "best_G_ema.pt", weights_only=False)
     exported = torch.load(run / "G_ema_best.pt", weights_only=False)
     assert 0.0 <= best["cond_scale"] < 1.0 and exported["cond_scale"] == best["cond_scale"]
+    assert best["metrics"]["tag"] == "periodic" and exported["metrics"]["n_fake"] == 128
     assert "cond_scale" in torch.load(run / "G_ema_final.pt", weights_only=False)
 
 
@@ -607,11 +609,17 @@ def test_task3_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
     np.save(arr, np.random.default_rng(0).integers(0, 256, (120, 64, 64, 3), dtype=np.uint8))
     run = tmp_path / "task3_smoke"
     t3.main(["--smoke", "--dataset", "array", "--data_path", str(arr), "--labels", "none", "--run_dir", str(run),
-             "--device", "cpu"])
+             "--device", "cpu", "--override", '{"eval_n": 32, "final_eval_n": 128}'])
     assert (run / "vae" / "DONE").exists() and (run / "gan" / "DONE").exists()
     assert torch.load(run / "vae" / "vae.pt", weights_only=False)["vae_config"]["up"] == "resize"
-    final = json.loads((run / "gan" / "final_metrics.json").read_text())["final"]
+    summary = json.loads((run / "gan" / "final_metrics.json").read_text())
+    final = summary["final"]
     assert all(np.isfinite(final[k]) for k in ("fid", "vs_decoded_fid", "vae_floor_fid"))
+    # the best periodic checkpoint is exported with a full evaluation; the (larger) final one does not replace it
+    best = torch.load(run / "gan" / "ckpt" / "best_G_ema.pt", weights_only=False)
+    assert best["metrics"]["tag"] == "periodic"
+    assert summary["best"]["n_fake"] == 128 and summary["best"]["periodic_fid"] == best["metrics"]["fid"]
+    assert (run / "gan" / "G_ema_best.pt").exists() and (run / "gan" / "samples" / "best.png").exists()
 
 
 def test_an_incompatible_checkpoint_is_archived_without_loading_any_of_it(tmp_path):
