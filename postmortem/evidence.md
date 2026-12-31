@@ -136,6 +136,20 @@ gamma rests on the Colab divergence (Task 3 image critic) plus these critic-heal
   mean 0.963; copy mean 1.841. The position bug costs ~7% here; Moving MNIST's copy baseline is weak (0.96, vs
   ~2% of the latent variance on Shelter), so this proxy does not reproduce "worse than copy".
 
+## Cost of the resize up-sampler (2026-12-31)
+- Forward FLOPs per image (FlopCounterMode, no grad; scratch script, same configs): Task 5 VAE at 256 px:
+  encoder 31.4 GFLOP; decoder 46.2 (subpixel) -> 67.7 (resize), +47%; decoder params 5.53M -> 6.06M. Bench VAE at
+  64 px (t3/V0 args): encoder 0.270, decoder 0.400 -> 0.669 GFLOP (+67%).
+- Task 5 VAE training step per 256 px image (`bench/vae_cost.py --up resize --batch 2 --repeats 1`, corrected
+  conv-backward counting): before the critic 458.6 GFLOP (subpixel 386.1, +19%), VAE fwd+bwd 298.2 (233.8), EQ
+  80.2 (64.1); with the critic 497.4 GFLOP (425.0, +17%). CPU time 10.03 s vs 9.62 s (+4%): the added dense 3x3
+  convolutions do much more arithmetic per byte than the depthwise ones. GPU time: not measured.
+- Elsewhere in Task 5 (estimates from these counts): the world-GAN step decodes 256 px frames for 24% of its
+  FLOPs, so +47% decoder is ~+11% of the step; inference per 1024 px frame +21.5 GFLOP on 460.7 (+5%).
+- Bench scale (64 px), estimated from component counts: VAE fwd+bwd 2.0 -> 2.8 GFLOP per image against
+  LPIPS-VGG ~7.5 (the 256 px count / 16), EQ ~0.3 and the critic ~2.4: resize adds ~8% per step there, so V0
+  at step ~2160 matches V_resize at step 2000 in compute.
+
 ## Task 2 strong-copy proxy (bench/wm_pan_bench.py, run pan/A65; 2026-12-31)
 - Args: n_train 256 shots x 20 frames, n_val 64, n_test 256, test_frames 84, speed 0.1-0.5 px/frame, dim 192,
   depth 4, 2.45M params, dropout 0, clip_len 16, max_frames 65, xflip, ctx_noise 0.1, 3000 steps, batch 16,

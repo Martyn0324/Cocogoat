@@ -65,10 +65,13 @@ def main() -> None:
     ap.add_argument("--batch", type=int, default=2)
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--res", type=int, default=256)
+    ap.add_argument("--up", default=None, help="VAEConfig.up (default: the Task 5 stage's)")
     args = ap.parse_args()
     torch.manual_seed(0)
     torch.set_num_threads(1)
     cfg = _vae_stage()
+    if args.up:
+        cfg.vae.up = args.up
     cfg.resolution = args.res
     vae = VAE(cfg.vae)
     cfg.vae_D.resolution = args.res
