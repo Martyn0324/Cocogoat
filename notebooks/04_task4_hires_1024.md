@@ -39,6 +39,8 @@ flowchart TB
 ## Measurement
 
 - FID and KID at 299 px.
+- FD_CLIP: the Frechet distance in CLIP B/32 space (`fd_clip_1024`), a check on FID that does not rest on
+  ImageNet classes.
 - **Patch-KID** on native-resolution crops: does the 1024 detail look real?
 - Precision and recall.
 - CLIP score for text prompts, using CLIP B/32 (a different model from the conditioning one).
@@ -48,4 +50,10 @@ flowchart TB
 
 The base stage was still improving when its budget ended (FID 11.15 -> 11.06 over the last hour), so more base
 hours is the one change recommended. The SR's small PSNR gain over bicubic is expected from its L1 + LPIPS loss
-(LPIPS 0.304 -> 0.168). Details: `postmortem/postmortem.md`, Task 4.
+(LPIPS 0.304 -> 0.168).
+
+FID uses Inception features, which learned ImageNet classes, and ImageNet has no face class. FID can fall
+without better faces (Kynkaanniemi et al., ICLR 2023). So the evaluation also reports `fd_clip_1024`. For a
+baseline of the current model, rename `eval` to `eval_run1` in Drive and Run all with the same budgets: only the
+data step and the evaluation run again. A real gain from more base hours lowers both distances. Details:
+`postmortem/postmortem.md`, Task 4.

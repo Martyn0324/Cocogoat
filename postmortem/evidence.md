@@ -136,6 +136,33 @@ gamma rests on the Colab divergence (Task 3 image critic) plus these critic-heal
   mean 0.963; copy mean 1.841. The position bug costs ~7% here; Moving MNIST's copy baseline is weak (0.96, vs
   ~2% of the latent variance on Shelter), so this proxy does not reproduce "worse than copy".
 
+## FID's ImageNet dependence and the CLIP-space check (Tasks 4 and 5; 2026-12-31)
+- Source: Kynkaanniemi, Karras, Aittala, Aila, Lehtinen, "The Role of ImageNet Classes in Frechet Inception
+  Distance", ICLR 2023, arXiv 2203.06026 (v3). Read from the arXiv abstract and the ar5iv HTML; part of the HTML
+  came back only as a summary, so only numbers from the directly read part are used here.
+  - FFHQ, StyleGAN2: FID 5.30.
+    - Resampled to match the reals' Top-1 ImageNet class histogram (Table 1): 4.70.
+    - Matching all "fringe features" (Table 2): 1.78.
+    - FID_CLIP under the same matching: 2.76 -> 2.64. Their CLIP is ViT-B/32 (footnote 3).
+  - Abstract: an ImageNet-pre-trained Projected FastGAN "achieves a FID comparable to StyleGAN2, while being
+    worse in terms of human evaluation".
+  - Section 3: "FID_SwAV drops substantially less, probably because it was never trained to classify the
+    ImageNet data". DINO / DINOv2 are not discussed in the part that was read.
+- Task 4's setup: FFHQ-1024; base critics are a pixel D and a projected D on frozen DINOv2-S features; the final
+  verdict was Inception FID/KID only.
+- New metric: `fd_clip_1024` (Task 4) and `image_fd_clip_1024` (Task 5). It is the Frechet distance on
+  L2-normalised CLIP B/32 image embeddings (`common.eval_judge`, the judge CLIP the prompt scores already used).
+- CPU check of the real path (transformers 5.27.1, openai/clip-vit-base-patch32, 24 images at 1024 px):
+  - features are 512-d with unit norm, and text encoding works;
+  - FD between two halves of one uniform-noise set: 0.0051;
+  - FD between noise and flat colours: 0.3087.
+- Tests:
+  - `test_task4_smoke_run_scores_its_images_in_a_second_feature_space`: the first end-to-end Task 4 test.
+    Mutation check: comparing the real set with itself gives -1.7e-8, which the test catches.
+  - The Task 5 smoke test asserts `image_fd_clip_1024 > 0`.
+- The Task 4 generator and SRNet code has not changed since the Colab run (only additions to shared layers), so
+  the existing checkpoints can be re-evaluated for a baseline.
+
 ## Cost of the resize up-sampler (2026-12-31)
 - Forward FLOPs per image (FlopCounterMode, no grad; scratch script, same configs): Task 5 VAE at 256 px:
   encoder 31.4 GFLOP; decoder 46.2 (subpixel) -> 67.7 (resize), +47%; decoder params 5.53M -> 6.06M. Bench VAE at

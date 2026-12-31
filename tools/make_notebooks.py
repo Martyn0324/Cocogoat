@@ -260,7 +260,8 @@ display(Image(f'{run}/gan/samples/final_per_class.png'))""",
         "CLIP ViT-L/14 embeddings (language-free LAFITE training: image embeddings + noise while training, text "
         "prompts at inference), with a pixel critic and a projected critic on frozen DINOv2-S features "
         "(~7 h). Then a x4 super-resolution GAN trained from scratch on real 1024 crops (~2.5 h). Final evaluation at "
-        "1024: KID/FID, patch-KID on native-resolution crops, precision/recall, CLIP score for text prompts. "
+        "1024: KID/FID, FD in CLIP space (a check on FID), patch-KID on native-resolution crops, precision/recall, "
+        "CLIP score for text prompts. "
         "Outputs: `MyDrive/Cocogoat/runs/task4/`. Needs ~130 GB of the Colab disk (dataset + decoded arrays).",
         [
             """# 4) GPU smoke test (tiny models on synthetic shards, a few steps, always from scratch)

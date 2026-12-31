@@ -48,6 +48,7 @@ from cocogoat.tasks.common import (
     fresh_smoke_run,
     LOCAL_CACHE,
     apply_overrides,
+    eval_judge,
     load_compatible,
     make_feature_fn,
     parse_override,
@@ -651,6 +652,7 @@ def final_eval(cfg: Task4Config, low, hr, emb, gap, base_path: Path, sr_path: Pa
         n_train = low.shape[0] - cfg.holdout
         hold_emb = F.normalize(torch.from_numpy(np.asarray(emb[n_train:]).astype(np.float32)).to(device), dim=-1)
         feat = make_feature_fn(cfg.metrics, device)
+        judge, clip_feat = eval_judge(cfg.clip_eval, cfg.smoke, device)
         crop = 299 if cfg.hr_res >= 299 else cfg.hr_res // 2
 
         def generate(c: torch.Tensor, z: torch.Tensor | None = None):
@@ -669,15 +671,16 @@ def final_eval(cfg: Task4Config, low, hr, emb, gap, base_path: Path, sr_path: Pa
             return torch.cat(outs)
 
         # real statistics at hr resolution (full image -> 299 antialiased, and native patches)
-        real_full, real_patch = [], []
+        real_full, real_patch, real_clip = [], [], []
         torch.manual_seed(0)
         n_real = min(hr.shape[0], cfg.final_n)
         for i in range(0, n_real, 32):
             x = torch.from_numpy(np.ascontiguousarray(hr[i:i + 32])).to(device).permute(0, 3, 1, 2).float() / 127.5 - 1
             real_full.append(feat(x).cpu().numpy())
             real_patch.append(feat(rand_crops(x)).cpu().numpy())
+            real_clip.append(clip_feat(x).cpu().numpy())
         real_full, real_patch = np.concatenate(real_full), np.concatenate(real_patch)
-        fake_full, fake_patch, fake_base = [], [], []
+        fake_full, fake_patch, fake_base, fake_clip = [], [], [], []
         t0 = time.time()
         for i in range(0, cfg.final_n, 32):
             b = min(32, cfg.final_n - i)
@@ -686,6 +689,7 @@ def final_eval(cfg: Task4Config, low, hr, emb, gap, base_path: Path, sr_path: Pa
             fake_full.append(feat(big).cpu().numpy())
             fake_patch.append(feat(rand_crops(big)).cpu().numpy())
             fake_base.append(feat(base).cpu().numpy())
+            fake_clip.append(clip_feat(big).cpu().numpy())
         gen_seconds = time.time() - t0
         fake_full, fake_patch, fake_base = map(np.concatenate, (fake_full, fake_patch, fake_base))
         sub = min(1000, len(real_full), len(fake_full))
@@ -694,6 +698,8 @@ def final_eval(cfg: Task4Config, low, hr, emb, gap, base_path: Path, sr_path: Pa
         m["fid_1024"] = frechet_distance(mu_r, s_r, *gaussian_stats(fake_full))
         m["kid_1024_x1000"], m["kid_1024_std_x1000"] = [v * 1000 for v in kid(real_full, fake_full, subset_size=sub)]
         m["fid_base256_vs_hr"] = frechet_distance(mu_r, s_r, *gaussian_stats(fake_base))
+        m["fd_clip_1024"] = frechet_distance(*gaussian_stats(np.concatenate(real_clip)),
+                                             *gaussian_stats(np.concatenate(fake_clip)))
         mu_p, s_p = gaussian_stats(real_patch)
         m["patch_fid"] = frechet_distance(mu_p, s_p, *gaussian_stats(fake_patch))
         m["patch_kid_x1000"], m["patch_kid_std_x1000"] = [v * 1000 for v in kid(real_patch, fake_patch, subset_size=sub)]
@@ -704,15 +710,12 @@ def final_eval(cfg: Task4Config, low, hr, emb, gap, base_path: Path, sr_path: Pa
 
         # prompts: CLIP score with a *different* CLIP (B/32) than the conditioning one (L/14)
         prompts = EVAL_PROMPTS
-        if not cfg.smoke:
-            from cocogoat.models.pretrained import CLIPEncoder
-
+        if judge is not None:
             c_txt = text_conditions(prompts, gap, cfg.clip_cond, device)
-            judge = CLIPEncoder(cfg.clip_eval, device)
             t_eval = judge.encode_text(prompts)
         else:
             c_txt = F.normalize(torch.randn(len(prompts), 768, device=device), dim=-1)
-            judge, t_eval = None, None
+            t_eval = None
         per = 8
         grid_base, scores_match, scores_other = [], [], []
         (rd.path / "samples" / "full_res").mkdir(parents=True, exist_ok=True)
@@ -739,6 +742,10 @@ def final_eval(cfg: Task4Config, low, hr, emb, gap, base_path: Path, sr_path: Pa
             "Task 4 - 1024x1024 conditional GAN (base 256 GAN + x4 SR GAN)", m,
             ["fid/kid_1024: full images, antialiased to 299 px for Inception; patch_*: native-resolution 299 px "
              "crops (high-frequency realism); fid_base256_vs_hr: the base GAN alone (256 px) vs the same real set.",
+             "fd_clip_1024: Frechet distance of the same images in CLIP B/32 space (L2-normalised embeddings). "
+             "Inception learned ImageNet classes and ImageNet has no face class, so FID can fall without better "
+             "faces; a real gain lowers fd_clip too (Kynkaanniemi et al., ICLR 2023). Compare it between runs only: "
+             "its scale is not FID's.",
              f"Prompts ({len(prompts)}): " + "; ".join(prompts),
              "clip_score_matched vs _mismatched: CLIP B/32 similarity of images to their own prompt vs to the "
              "other prompts (a gap > 0 means the prompt conditioning works).",

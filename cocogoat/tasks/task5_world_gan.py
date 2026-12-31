@@ -53,6 +53,7 @@ from cocogoat.tasks.common import (
     fresh_smoke_run,
     LOCAL_CACHE,
     apply_overrides,
+    eval_judge,
     load_compatible,
     make_feature_fn,
     parse_override,
@@ -719,6 +720,7 @@ def final_eval(cfg: Task5Config, low, seg, hr, hr_clip, emb, gap, world_path: Pa
     with rd.capture_errors():
         sys_ = WorldGANSystem(world_path, sr_path, device, cfg.amp)
         feat = make_feature_fn(cfg.metrics, device)
+        judge, clip_feat = eval_judge(cfg.clip_eval, cfg.smoke, device)
         emb_t = F.normalize(torch.from_numpy(emb).to(device), dim=-1)
         n_clips = len(emb)
         hold = torch.arange(n_clips - cfg.holdout_clips, n_clips, device=device)
@@ -730,26 +732,30 @@ def final_eval(cfg: Task5Config, low, seg, hr, hr_clip, emb, gap, world_path: Pa
             return x[..., y:y + crop, xx:xx + crop]
 
         valid_hr = np.where(hr_clip >= 0)[0]
-        rf_full, rf_patch = [], []
+        rf_full, rf_patch, rf_clip = [], [], []
         for i in range(0, min(len(valid_hr), 5000), 32):
             x = torch.from_numpy(np.ascontiguousarray(hr[valid_hr[i:i + 32]])).to(device).permute(0, 3, 1, 2)
             x = x.float() / 127.5 - 1
             rf_full.append(feat(x).cpu().numpy())
             rf_patch.append(feat(rand_crop(x)).cpu().numpy())
+            rf_clip.append(clip_feat(x).cpu().numpy())
         rf_full, rf_patch = np.concatenate(rf_full), np.concatenate(rf_patch)
         # ---- image mode (world model OFF) ----
-        ff, fp = [], []
+        ff, fp, fc = [], [], []
         for i in range(0, cfg.eval_images, 16):
             b = min(16, cfg.eval_images - i)
             c = emb_t[torch.randint(n_clips, (b,), device=device)]
             x = sys_.generate(c, frames=1)
             ff.append(feat(x).cpu().numpy())
             fp.append(feat(rand_crop(x)).cpu().numpy())
+            fc.append(clip_feat(x).cpu().numpy())
         ff, fp = np.concatenate(ff), np.concatenate(fp)
         m = {}
         sub = min(1000, len(rf_full), len(ff))
         mu, s = gaussian_stats(rf_full)
         m["image_fid_1024"] = frechet_distance(mu, s, *gaussian_stats(ff))
+        m["image_fd_clip_1024"] = frechet_distance(*gaussian_stats(np.concatenate(rf_clip)),
+                                                   *gaussian_stats(np.concatenate(fc)))
         m["image_kid_1024_x1000"] = kid(rf_full, ff, subset_size=sub)[0] * 1000
         m["image_patch_kid_x1000"] = kid(rf_patch, fp, subset_size=min(1000, len(rf_patch), len(fp)))[0] * 1000
         p, r = precision_recall(rf_full[:sub * 3], ff[:sub * 3])
@@ -789,15 +795,13 @@ def final_eval(cfg: Task5Config, low, seg, hr, hr_clip, emb, gap, world_path: Pa
         m["real_mean_abs_frame_diff_256"] = float(np.mean(real_d)) if real_d else float("nan")
         # ---- prompts: images + videos ----
         prompts = SCENE_PROMPTS
-        if not cfg.smoke:
-            from cocogoat.models.pretrained import CLIPEncoder
+        if judge is not None:
             from cocogoat.tasks.task4_hires import text_conditions
 
             c_txt = text_conditions(prompts, gap, cfg.clip_cond, device)
-            judge = CLIPEncoder(cfg.clip_eval, device)
             t_eval = judge.encode_text(prompts)
         else:
-            c_txt, judge, t_eval = F.normalize(torch.randn(len(prompts), 768, device=device), dim=-1), None, None
+            c_txt, t_eval = F.normalize(torch.randn(len(prompts), 768, device=device), dim=-1), None
         grid, match, other = [], [], []
         for j in range(len(prompts)):
             imgs = sys_.generate(c_txt[j:j + 1].expand(4, -1), frames=1)
@@ -818,7 +822,9 @@ def final_eval(cfg: Task5Config, low, seg, hr, hr_clip, emb, gap, world_path: Pa
         (rd.path / "report.md").write_text(summarize_metrics_md(
             "Task 5 - latent world-GAN at 1024 px (image + video modes)", m,
             ["image_*: world model OFF (G_img -> decoder -> SR), vs real Inter4K frames at 1024 (Inception at 299, "
-             "antialiased); image_patch_kid: native-resolution 299 px crops.",
+             "antialiased); image_patch_kid: native-resolution 299 px crops; image_fd_clip_1024: Frechet distance "
+             "of the same images in CLIP B/32 space (L2-normalised embeddings), a check on FID that does not rest on "
+             "ImageNet classes (Kynkaanniemi et al., ICLR 2023). Compare it between runs only: its scale is not FID's.",
              "video_*: world model ON; late-frame KID uses the second half of each generated clip (drift check); "
              "mean abs frame diff (256 px): generated vs real temporal change per 15 fps step (too low = frozen "
              "video, too high = flicker).",

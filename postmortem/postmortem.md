@@ -27,7 +27,7 @@ the CPU benches that produced the new measurements are in `bench/`.
 | 2. VAE + world model | t+1 latent MSE 0.028-0.039, worse than copy-last-frame (0.020) | Predictions worse than not moving | Established: every evaluation prediction used an untrained temporal position. Also memorisation (19M params, 5,130 frames) | Window = trained positions only; validation-chosen checkpoint; dropout option (done, tested) | t+1 error without the position penalty (-3% to -7% on the proxy, least where the model memorises) and at the validation minimum (-9% vs the final model on the proxy); long rollouts gain from the window only once the model stops memorising. In a Shelter-like proxy (copy is strong, no memorisation) the same trained model beats copy by 32% at t+1 with the window and loses to it at the Colab positions |
 | 2.1 Long-term memory | No measurable difference | Comparison had no confidence intervals | Same memorisation as Task 2 (rotary time positions, so not the position bug) | Paired bootstrap CIs; validation-chosen checkpoints (done) | A meaningful A/B once the base model beats copy |
 | 3. Latent GAN | FID 64.8 vs reals, 27.2 vs decoded reals; stalled from 11.8k steps | Image critic diverged; decoder floor high | Established: image critic diverged once its R1/R2 weight decayed (gamma 2 -> 0.2). Likely: the VAE decoder (rFID 33) caps FID vs reals | gamma held (done, 0d0b7af); longer VAE budget | Training keeps improving after 12k steps; FID vs decoded reals below 27; FID vs reals limited by the VAE until its decoder improves |
-| 4. 1024 px GAN | FID_1024 11.4 (base 11.06, still falling) | Base still improving at the end; SR only +0.7 dB over bicubic | Established: base stage budget-limited. The SR's small PSNR gain is by design (L1 + LPIPS loss): LPIPS 0.304 -> 0.168 | More base hours (user's budget); no change to the gamma schedules | Lower FID along the observed curve (11.15 -> 11.06 over the last hour: slow gains) |
+| 4. 1024 px GAN | FID_1024 11.4 (base 11.06, still falling) | Base still improving at the end; SR only +0.7 dB over bicubic | Established: base stage budget-limited. The SR's small PSNR gain is by design (L1 + LPIPS loss): LPIPS 0.304 -> 0.168 | More base hours (user's budget); no change to the gamma schedules. A Frechet distance in CLIP space as a check on Inception FID, which can fall without better faces (done, tested) | Lower FID along the observed curve (11.15 -> 11.06 over the last hour: slow gains); if the gain is real, `fd_clip_1024` falls too |
 | 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32). Also: the first frames of generated videos came from outputs training never reached | Gradient checkpointing (done, tested): 0.43 GB per clip with the KV cache; window fix (done); context loss (done, tested); KV-cached rollout + pre-encoded latents: ~2.4x fewer FLOPs per step, 9 GB less GPU memory (done, tested) | Trains at batch 32 (~14 GB of activations), up to ~2.4x more steps per hour. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling; row seams 1.34) |
 
 ## Colab run plan (in this order; the budgets are yours)
@@ -50,8 +50,11 @@ the CPU benches that produced the new measurements are in `bench/`.
    with a larger budget continue from the collapsed weights), same settings. The run now logs the critic's logit
    level and pair spread (`logit_mean`, `pair_std`). If it collapses again, a drifting level points at precision
    (candidate 1); a stable level with a growing spread points at candidates 2-3.
-5. **Task 4.** Only if more base budget is available: the base stage was still improving. Raise BASE_HOURS on the
-   same `RUN_DIR` to continue it (the SR stage is kept and the final evaluation re-runs). The schedules stretch to
+5. **Task 4.** Only if more base budget is available: the base stage was still improving. First, for a baseline
+   of the new CLIP-space distance: in Drive, rename `runs/task4/eval` to `eval_run1`, then Run all with the same
+   budgets. The finished base and SR stages are skipped; the data step re-downloads on a fresh VM (~20-30 min);
+   then the evaluation re-runs. Then raise BASE_HOURS on the same `RUN_DIR` to continue the base stage (the SR
+   stage is kept and the final evaluation re-runs). Read `fd_clip_1024` next to `fid_1024`. The schedules stretch to
    the new budget, so training resumes partway along them: from 7 to 10 h, at the 70% point, where the learning
    rate is back up by about a fifth of its start-to-end range.
 
@@ -236,6 +239,27 @@ hypothesis (open), not tested here.
 
 **Expected result.** More base hours give lower FID along the observed curve, with slow gains (11.15 -> 11.06 in
 the last hour).
+
+**How far FID can be trusted here (a measurement caveat, open; a check is added).**
+- Task 4 trains on FFHQ faces, uses a projected critic on frozen DINOv2-S features, and is judged by Inception
+  FID/KID alone.
+- Kynkaanniemi et al., "The Role of ImageNet Classes in Frechet Inception Distance" (ICLR 2023, arXiv
+  2203.06026), show that FID can be lowered without better images through ImageNet class information. FFHQ is
+  their main case, since ImageNet has no face class. On FFHQ, resampling StyleGAN2 images to match the reals'
+  Top-1 ImageNet class histogram lowered FID from 5.30 to 4.70; matching all their "fringe features" lowered it
+  to 1.78. FID in CLIP space moved only from 2.76 to 2.64. In their abstract, an ImageNet-pre-trained Projected
+  FastGAN "achieves a FID comparable to StyleGAN2, while being worse in terms of human evaluation".
+- Their recommendation is to verify FID gains with a Frechet distance whose features never saw ImageNet; they
+  use CLIP ViT-B/32.
+- Whether Task 4's DINOv2 critic does this is unknown. DINOv2 is self-supervised, not trained on ImageNet labels.
+  In the paper, distances on self-supervised SwAV features also fell less than Inception FID under the
+  manipulation. So the leak may be smaller than with a classifier's features, but it is not measured.
+- Added (tested): the final evaluations of Tasks 4 and 5 also give the Frechet distance in CLIP B/32 image-
+  embedding space (`fd_clip_1024`; Task 5 `image_fd_clip_1024`). They use the CLIP the prompt scores already
+  load. The embeddings are L2-normalised, so the values are small (CPU check: 0.005 between two halves of one
+  noise set, 0.31 between noise and flat colours). Compare them between runs, not with FID.
+- How to read it: a real gain from more base hours lowers both distances; FID falling while `fd_clip` stays flat
+  or rises points at the feature-space effect.
 
 **Fixed on the way** (tested; it affects Task 4's and Task 5's SR stage).
 - The bug: on a resume, `train_sr` restored the checkpoint's random state, then called `torch.manual_seed(123)`
@@ -456,6 +480,9 @@ motion's conditioning together: expression, colours, strokes and background cann
 - Optional asymmetric VAE (`VAEConfig.decoder_channels/decoder_blocks`): a wider decoder with the same latent
   space, as in Zhu et al., "Designing a Better Asymmetric VQGAN for StableDiffusion" (arXiv 2306.04632), where a
   heavier decoder gives more detailed recovery while the encoder is kept.
+- Tasks 4 and 5: a second feature space for the final Frechet distance (CLIP B/32, `fd_clip_1024`), since
+  Inception FID can move with ImageNet class statistics alone (Task 4, measurement caveat). Task 4 now also has
+  an end-to-end smoke test.
 
 ## Benches
 

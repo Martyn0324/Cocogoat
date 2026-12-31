@@ -78,6 +78,23 @@ def make_feature_fn(kind: str, device: torch.device) -> Callable[[torch.Tensor],
     raise ValueError(kind)
 
 
+def eval_judge(name: str, smoke: bool, device: torch.device):
+    """The evaluation CLIP (the "judge", a different model from the conditioning one) and an image-feature
+    function for Frechet distances in its embedding space (L2-normalised embeddings).
+
+    Inception features were trained on ImageNet labels, and FID can be lowered through ImageNet class information
+    without better images, most on domains ImageNet has no class for, such as faces; CLIP never saw ImageNet, so
+    a FID gain should show here too (Kynkaanniemi et al., "The Role of ImageNet Classes in Frechet Inception
+    Distance", ICLR 2023, arXiv 2203.06026). Smoke runs load no CLIP: no judge, and random stand-in features."""
+    if smoke:
+        stand_in = RandomFeatures(dim=32, seed=1).to(device)
+        return None, lambda x: torch.nn.functional.normalize(stand_in(x), dim=-1)
+    from cocogoat.models.pretrained import CLIPEncoder
+
+    judge = CLIPEncoder(name, device)
+    return judge, judge.encode_images
+
+
 def sample_labels(prior: torch.Tensor | None, n: int, device: torch.device) -> torch.Tensor | None:
     if prior is None:
         return None

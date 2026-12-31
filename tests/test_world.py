@@ -726,6 +726,7 @@ def test_task5_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
     assert (run / "worldgan" / "world_gan.pt").exists()
     final = json.loads((run / "eval" / "final_metrics.json").read_text())
     assert math.isfinite(final["image_fid_1024"]) and "video_mean_abs_frame_diff_256" in final
+    assert math.isfinite(final["image_fd_clip_1024"]) and final["image_fd_clip_1024"] > 0
     assert list((run / "eval" / "videos").glob("*.mp4"))
 
 
@@ -929,3 +930,25 @@ def test_sr_mapped_inputs_replace_degrade_only_when_asked(tmp_path, monkeypatch)
     cfg.sr_mapped_prob = 1.0
     t4.train_sr(cfg, hr, torch.device("cpu"), tmp_path / "all", lr_map=lr_map)
     assert len(rec["inputs"]) == 3 and all(all(is_mapped(x)) for x in rec["inputs"])
+
+
+def test_task4_smoke_run_scores_its_images_in_a_second_feature_space(tmp_path, monkeypatch):
+    """Offline Task 4 end to end (data -> base GAN -> SR -> final evaluation) on tiny synthetic shards.
+
+    The final evaluation also gives the Frechet distance in CLIP B/32 image-embedding space (fd_clip_1024).
+    Inception was trained on ImageNet labels, and FID can be lowered through ImageNet class information without
+    better images; FFHQ is the main example, since ImageNet has no face class (Kynkaanniemi et al., ICLR 2023,
+    arXiv 2203.06026). They recommend checking FID gains in a space that never saw ImageNet, such as CLIP's. The
+    smoke run stands in random features for CLIP. fd_clip > 0 rules out comparing a set with itself."""
+    import json
+
+    import cocogoat.tasks.task4_hires as t4
+    from cocogoat.data.ffhq import make_fake_shards
+
+    monkeypatch.setattr(t4, "LOCAL_CACHE", tmp_path / "cache")
+    shards = make_fake_shards(tmp_path / "shards", 2, 6, 128)
+    run = tmp_path / "run"
+    t4.main(["--smoke", "--local_shards", str(shards[0].parent), "--run_dir", str(run), "--device", "cpu"])
+    final = json.loads((run / "eval" / "final_metrics.json").read_text())
+    assert math.isfinite(final["fid_1024"]) and math.isfinite(final["fd_clip_1024"]) and final["fd_clip_1024"] > 0
+    assert "fd_clip_1024" in (run / "eval" / "report.md").read_text()
