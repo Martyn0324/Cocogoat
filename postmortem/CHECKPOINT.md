@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~13:02 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~13:27 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -437,8 +437,18 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   (MSE-only setting)" and Haar vs MS "improves structure"; if clip 4 is not counted (R4 2): "restores energy with
   unstructured noise" and "no clear effect". Stroke F1 t4 0.28 in-run / 0.23 post hoc (MS 0.21, copy 0.19).
   New test test_task5_score_anchor_each_kind_calls_its_scoring_rule (score_anchor for energy / mscrps / haar, 32x32
-  grid; 3 mutations caught). Recommendation (mscrps vs haar) decided after MS4 (~13:25): by E5b's consequence, MS
-  stays recommended "unless MSG/HA/MS4 beat it by their fixed rules"; HA beats it on my count of 3.
+  grid; 3 mutations caught).
+  E5c MS4 RESULT (ended 13:19 with post hoc; readings.py e5c MS=3 HA=3 MS4=1): R4 1 of 4 (clip 3: a bar over a
+  short vertical line; clips 1, 2, 4 dots / round blobs) -> "restores energy with unstructured noise"; R2 (amended)
+  fails (1.22x / 1.15x TW's); energy score 1.03-1.07x MS's; samples vs MS: D5 0.95x -> no clear effect by the
+  rule, worse on every other measure. wm_samples stays 2.
+  E5c CONCLUSION: HA beats MS by the fixed rule on my R4 count (D5 0.64x, post hoc), but the in-run draw at 6000
+  reverses it (0.211 vs 0.176); over the last 26 in-run evaluations (3500-6000) D5 HA/MS 0.92x (HA lower in 20 of
+  26), t8 brightness 1.04 vs 0.84 (HA brighter in 23 of 26): HA at least as good on every measure, by a small
+  margin. Consequence as fixed: suggested Task 5 value -> wm_score = "haar" ("mscrps" about as well supported).
+  Updated: postmortem.md (root cause 10 bullets, run plan), notebooks/05 guide + notebook comment,
+  task5_world_gan.py config comment; stage test runs one step with "haar". Notebook 06 unchanged (its optional
+  third arm is MS; the user may already be running it).
   E5 RESULT (ES ended 07:03, its post-hoc evaluation 07:05; evidence.md "E5"): fails. R1 fails at t4 and t8
   (decoded brightness 0.71 / 0.48 / 0.35); R1b passes (0.98 / 1.02 / 1.01); R2 fails (ensemble-mean MSE 1.28x /
   1.29x TW's); R3 passes (energy score 0.76-0.78x TW's at every horizon); R4 1 of 4 clips (2 if clip 2's short
@@ -690,8 +700,8 @@ restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced a
 
 ## Next steps
 1. When results land, fill the "running" items in postmortem.md: E5b done (MS, MSG, ESG; Task 5 root cause
-   10), E5c (HA ~13:35, MS4 ~14:00: $S/e5/readings.py e5c MS=3 HA=n MS4=n), E6 (O16, LR5: readings fixed in
-   "E6 READINGS"), E3 (F2 done,
+   10), E5c done (HA, MS4: suggested value "haar"), E6 (O16 done: partial; LR5 ~16:45-17:00 and O16L5
+   ~14:15: readings fixed in "E6 READINGS" and "E6 FOLLOW-UP O16L5"), E3 (F2 done,
    inconclusive; F1 done 11:38: hurts; F3 running, ~22:00-22:30; Task 3 root cause 2 (g)). GPU A/B: the user
    runs notebook 06; read its report against the readings fixed above (C1-C5). (Done: pan proxy, L_hold vs L_def, L_lat,
    V_crop32, seams A/B, Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res, E1, E2, the cap A/B, E4,

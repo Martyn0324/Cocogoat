@@ -998,6 +998,28 @@ Haar (HA against MS): improves structure if D5(HA) < 0.75x D5(MS) and HA's R4 co
   Task 5: wm_score = "haar" was untested in the stage; test_task5_score_anchor_each_kind_calls_its_scoring_rule
   (added now) checks score_anchor for "energy", "mscrps" and "haar", including Task 5's 32 x 32 grid (pooling 1 to
   32); three deliberate mistakes in score_anchor each made it fail.
+- MS4 (`--loss mscrps --samples 4`: 4 rollouts per context, 3000 steps at twice the pace, the whole schedule
+  with about MS's compute: 3.8 h against MS's 4.0 h; ended 13:19 UTC with its post-hoc evaluation). R1 passes
+  (1.19 / 1.18 / 0.90; post hoc 1.26 / 1.26 / 0.95); R1b passes (0.985 / 1.065 / 1.035); R3 passes against TW
+  (0.79-0.86x) but its energy score is 1.03-1.07x MS's at every horizon; R2 (amended) fails (corrected mean 1.22x /
+  1.15x TW's at t1 / t4: with half the steps it learned the mean less well); R5 passes (scale energy at t4 1.10 /
+  0.83 / 0.89 / 1.04), D5 0.181. R4, my count on e5c/MS4_rollout_03000.png: clip 3 only (a horizontal bar over a
+  short vertical line, where the real lower digit is); clips 1, 2 and 4 show dots and round blobs -> 1 of 4.
+  Verdict "restores energy with unstructured noise". Samples (MS4 vs MS): D5 0.95x -> no clear effect by the
+  fixed rule; every other measure is worse (R4 1 against 3, energy score, R2). Stroke F1 t1 / t4 / t8 0.51 / 0.23
+  / 0.09 in the run's evaluation, 0.47 / 0.17 / 0.09 post hoc. `wm_samples` stays 2.
+- E5c conclusion, Haar CRPS against multi-scale CRPS. By the fixed rule, on my R4 count, HA improves structure
+  (D5 0.64x MS's). That ratio rests on one evaluation draw: D5 moves by up to 0.09 between two draws of the same
+  model (HA 0.211 in the run's last evaluation, 0.122 post hoc; MS 0.176 and 0.191). Information (not a reading):
+  over the last 26 evaluations of each run (steps 3500-6000, every 100 steps, the same 40 held-out clips), HA's D5
+  averages 0.171 (sd 0.040) and MS's 0.185 (sd 0.039), 0.92x, HA lower in 20 of the 26 pairs; HA's brightness at
+  t8 averages 1.04 of the real frames' against MS's 0.84, HA brighter in 23 of 26. Successive evaluations of one
+  run are not independent, so these counts overstate the evidence. Reading: HA is at least as good as MS on
+  every measure and slightly better on two, by a margin well inside the fixed rule's 0.75x for structure, and its
+  R4 count rests on one borderline clip. Consequence, as fixed (MS stays recommended unless HA or MS4 beats it by
+  its fixed rule; HA does, on my count): the suggested value for Task 5 becomes `wm_score = "haar"`, with
+  "mscrps" an equally supported alternative. My prediction (HA vs MS: no clear effect) was wrong by the fixed
+  rule; the 26-evaluation average (0.92x) is in line with it. The stage test now also runs one step with "haar".
 
 ## E6: can the world model learn the bench's motion at all? (2027-01-01; readings fixed ~09:38 UTC, commit 6b1f156)
 Readings in CHECKPOINT.md ("E6 READINGS"), fixed before any E6 run; MSE loss and TW's bench options unless

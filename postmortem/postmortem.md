@@ -66,9 +66,10 @@ The raw numbers behind it are in `evidence.md`, and the CPU benches that produce
    curves in `worldgan/metrics.jsonl` against the new baselines: it has learned motion only where
    `wm_latent_mse` is below `shrunk_copy_latent_mse` with `wm_latent_energy` near 1 (energy near 0 = fading to
    the mean). Keep `wm_adv_cap` off (tested, not adopted).
-   New option for the world model's anchor: `OVERRIDE = '{"wm_score": "mscrps"}'` replaces the rollout MSE with
-   the multi-scale CRPS of 2 rollouts per context (Task 5 root cause 10: on the CPU bench, without critics, the
-   MSE world model faded and this one did not; with the critics it is untested). The generator step then runs
+   New option for the world model's anchor: `OVERRIDE = '{"wm_score": "haar"}'` replaces the rollout MSE with
+   the Haar CRPS of 2 rollouts per context (Task 5 root cause 10: on the CPU bench, without critics, the MSE
+   world model faded and this one did not; `"mscrps"`, the multi-scale CRPS, did nearly as well; with the
+   critics both are untested). The generator step then runs
    the world model on twice the contexts (about twice its memory and time in that step): if memory runs out,
    add `"batch": 16`. To compare it with the MSE anchor at the same budget, run it as a second arm in a new
    folder into which you first copy `vae/` and `sr/` from the finished first run: those stages are then skipped
@@ -560,7 +561,7 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
      better: a stroke F1 measured afterwards (not one of the fixed readings) shows that it draws as much ink as
      the real frames, yet at t+4 lands on the real strokes no more often than the energy score's fainter strokes
      or than repeating the last context frame (0.21 / 0.21 / 0.19). It shows what the model has not learned as
-     plausible strokes, where MSE averages it into fading and the energy score into dots. *Fix (opt-in)*:
+     plausible strokes, where MSE averages it into fading and the energy score into dots. *Opt-in*:
      `Task5Config.wm_score = "mscrps"` makes this score the world-GAN stage's anchor in place of the rollout
      MSE (`wm_samples` = 2 rollouts per context; the critics see the first; pooling by every power of two up to
      the 32x32 latent grid, an untested generalisation of the bench's 1-8 on 8x8). The default stays the MSE,
@@ -571,9 +572,24 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
      energy score, against 0.83x with per-token noise (MS). Strokes in 1 of 4 clips for both (my visual count), and the brightness
      rides on those offsets (ESG's at t+4: 0.94 of the real frames in one evaluation, 0.57 in a second noise
      draw). By the fixed factor rule shared noise worsens structure. Task 5's world model already draws its
-     noise per token (`cocogoat/models/world.py`): nothing to change. *Under test* (E5c, same bench, criteria
-     fixed before the runs): Haar CRPS (`haar_crps`) and 4 samples per context. Other suspect, *not tested*: the motion
-     is small for the latent grid (2-4 px per frame, a quarter to half of an 8 px latent cell).
+     noise per token (`cocogoat/models/world.py`): nothing to change.
+   - *Tried, no better: 4 samples per context at equal compute* (E5c's MS4: 3,000 steps with 4 rollouts against
+     MS's 6,000 with 2). Strokes in 1 of 4 clips at t+4 (MS: 3), an energy score 1.03-1.07x MS's and a worse mean:
+     `wm_samples` stays 2.
+   - *Candidate fix, by a small margin the better one: Haar CRPS* (E5c's HA, criteria fixed before the runs;
+     evidence.md, "E5c"). Multi-scale CRPS's cell averages plus, at each scale, the differences between each
+     cell's half-size sub-cells (left minus right, top minus bottom, diagonal minus anti-diagonal), which see
+     edges and orientation that averages cannot. It passes every reading that MS passes, with strokes in 3 of 4
+     clips at t+4 (my visual count; one of the three is borderline, a short bar). By the fixed rule it improves
+     structure over MS, but that call rests on one evaluation draw: over the last 26 evaluations its structure
+     error is 0.92x MS's (lower in 20 of 26) and its brightness at t+8 1.04 of the real frames' against MS's
+     0.84. Its stroke F1 at t+4 (0.23 afterwards, measured as MS's 0.21 was; 0.28 in the run's own evaluation) is
+     close to the copied last frame's 0.19: like MS, it draws what it has not learned as plausible strokes, not
+     the digits where they moved. *Fix (opt-in), the suggested value*: `Task5Config.wm_score = "haar"` ("mscrps"
+     is about as well supported); pooling by every power of two up to the 32x32 latent grid, untested beyond the
+     bench's 8x8 (unit test `test_task5_score_anchor_each_kind_calls_its_scoring_rule`). Untested with the
+     critics (run plan, step 3). Other suspect, *not tested*: the motion is
+     small for the latent grid (2-4 px per frame, a quarter to half of an 8 px latent cell).
    - *On a GPU, for you to run* (`notebooks/06_world_model_loss_ab.ipynb`, readings C1-C5 fixed before any GPU
      run): the same A/B, TW (MSE) against ES (energy score), at the CPU's 6,000 steps and at 30,000, with a
      stroke F1 (are the decoded digits within 1 px of the real ones?) beside the latent scores. It answers which

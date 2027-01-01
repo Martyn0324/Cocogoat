@@ -1359,7 +1359,7 @@ def test_task5_score_anchor_scores_several_rollouts_per_context(tmp_path, monkey
     import pytest
 
     import cocogoat.tasks.task5_world_gan as t5
-    from cocogoat.losses import multiscale_crps
+    from cocogoat.losses import haar_crps, multiscale_crps
     from cocogoat.models.vae import VAE
 
     assert (t5.Task5Config().wm_score, t5.Task5Config().wm_samples) == ("mse", 2)
@@ -1417,6 +1417,9 @@ def test_task5_score_anchor_scores_several_rollouts_per_context(tmp_path, monkey
     for i, kw in enumerate(({"wm_score": "l1"}, {"wm_score": "mscrps", "wm_samples": 1})):
         with pytest.raises(ValueError):
             run(f"bad{i}", 1, **kw)
+    monkeypatch.setattr(t5, "haar_crps", haar_crps)  # the suggested value (postmortem E5c) runs the stage too
+    _, rows = run("haar", 1, wm_score="haar")
+    assert np.isfinite(rows[0]["wm_score"]) and rows[0]["wm_score"] > 0
 
 
 def test_task5_score_anchor_each_kind_calls_its_scoring_rule():

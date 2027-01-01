@@ -178,9 +178,11 @@ class Task5Config:
     # context (same perturbed inputs, other model noise), which the distribution of futures minimises instead of
     # their mean: "mscrps" (cocogoat.losses.multiscale_crps: the CRPS of every latent value after average pooling
     # by every power of two up to the latent grid), "energy" (energy score of whole latent frames) or "haar" (Haar
-    # CRPS). On the CPU bench (postmortem/evidence.md, "E5" and "E5b"; 8x8 latents, no critics) the MSE anchor
-    # faded the decoded rollout (3% of the real frames' brightness at t+8), "energy" less (35%) and "mscrps" not
-    # (72%). The critics see the first sample. The generator step rolls out wm_samples x batch contexts (about
+    # CRPS: cell averages plus the differences between each cell's half-size sub-cells). On the CPU bench
+    # (postmortem/evidence.md, "E5", "E5b", "E5c"; 8x8 latents, no critics) the MSE anchor faded the decoded rollout
+    # (3% of the real frames' brightness at t+8), "energy" less (35%), "mscrps" (72%) and "haar" (88%) not;
+    # "haar", the suggested value, by a small margin over "mscrps"; none learned the motion better. The critics see
+    # the first sample. The generator step rolls out wm_samples x batch contexts (about
     # wm_samples x the world model's memory and time in that step). Untested with the critics.
     wm_score: str = "mse"
     wm_samples: int = 2
