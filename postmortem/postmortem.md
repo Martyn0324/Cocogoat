@@ -559,8 +559,10 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
      MSE (`wm_samples` = 2 rollouts per context; the critics see the first; pooling by every power of two up to
      the 32x32 latent grid, an untested generalisation of the bench's 1-8 on 8x8). The default stays the MSE,
      bit for bit (checked against the previous code). Untested with the critics (run plan, step 3).
-   - *Under test* (E5b and E5c, same bench, criteria fixed before the runs): one noise vector per frame shared
-     by all tokens, Haar CRPS (`haar_crps`) and 4 samples per context. Other suspect, *not tested*: the motion
+   - *Tried with multi-scale CRPS, worse* (E5b's MSG): one noise vector per frame shared by all tokens keeps the
+     brightness but not the structure (R2 fails at t+1, strokes in 1 of 4 clips, too much energy in frame-wide
+     averages, spread 0.68-0.80x its error). *Under test* (E5b and E5c, same bench, criteria fixed before the
+     runs): shared noise with the energy score (ESG), Haar CRPS (`haar_crps`) and 4 samples per context. Other suspect, *not tested*: the motion
      is small for the latent grid (2-4 px per frame, a quarter to half of an 8 px latent cell).
    - *On a GPU, for you to run* (`notebooks/06_world_model_loss_ab.ipynb`, readings C1-C5 fixed before any GPU
      run): the same A/B, TW (MSE) against ES (energy score), at the CPU's 6,000 steps and at 30,000, with a

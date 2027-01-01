@@ -490,6 +490,11 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   on D5 already "no clear effect" (MS/ES 0.84x). Stroke F1 (information): 0.52 / 0.21 / 0.12, ink ratio 1.10 /
   1.00 / 0.73: as much ink as the real frames, but at t4 no better placed than ES's or the copy's (0.21 / 0.19).
   HA (E5c) took MS's slot at 08:50 (with the current bench: device and stroke F1 included).
+  E5b MSG RESULT (ended 09:23, post hoc 09:23; readings.py e5b ES=1 MS=3 MSG=1): restores energy with
+  unstructured noise. R1 1.02 / 1.12 / 1.19; R2 amended fails at t1 (1.21x; t4 1.15x); R3 passes (0.80-0.89x TW,
+  1.03-1.10x MS); R4 1 (2 if clip 4's smear counts: same verdict); R5 fails (pool 8: 1.67), D5 0.511; spread
+  0.68-0.80x its error. Stroke F1 0.43 / 0.16 / 0.10. Noise factor: MSG/MS 2.68x; ESG (~11:00) decides. MS4
+  took MSG's slot at 09:23 (current bench). MS stays the recommended wm_score value.
   Consequence (E5's rule; E5b's verdicts are "as E5's"): an opt-in two-sample score anchor for Task 5's
   world-GAN stage (Task5Config.wm_score, default "mse" = the current loss bit for bit), untested with the
   critics, recommended for a Colab A/B; MS's loss (mscrps) as the recommended value unless MSG/HA/MS4 beat it

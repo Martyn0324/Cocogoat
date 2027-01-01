@@ -903,3 +903,13 @@ points had to be checked before reading E5. All runs: CPU, 1 thread, seconds to 
   frame. It shows what the model has not learned as plausible strokes (TW averages it into fading, ES into
   dots), but it has not learned the motion any better: the bench's motion is deterministic (whole-pixel
   positions), where frames 1 px or 2 px off score 0.97 or 0.80 (bench/shift_ref.py).
+- MSG (`--loss mscrps --noise_share frame`: MS with one noise vector per frame, shared by all tokens; ended 09:23
+  UTC, post hoc 09:23). Verdict by the fixed rule: restores energy with unstructured noise. R1 passes (1.02 /
+  1.12 / 1.19: brighter than the real frames by t8); R1b passes (0.93 / 0.88 / 0.90); R2 (amended) fails at t1
+  (corrected mean 1.21x TW's; t4 1.15x, at the limit); R3 passes (energy score 0.80-0.89x TW's, but 1.03-1.10x
+  MS's at every horizon); R4 1 of 4 (my count: clip 1 a short stroke of two blobs; clip 2 one faint dot; clip 3
+  nothing; clip 4 one large smear over both digits' area, 2 if it counts: same verdict); R5 fails (scale energy at
+  t4 0.89 / 0.95 / 1.04 / 1.67 at pooling 1 / 2 / 4 / 8: too much energy in the frame-wide averages), D5 0.511.
+  Its spread is 0.68 / 0.73 / 0.80x its corrected mean's error (under-dispersed; MS 0.96-1.01x). No
+  memorisation (0.96). Stroke F1 (information) 0.43 / 0.16 / 0.10, ink ratio 0.87 / 0.79 / 0.76: below MS at
+  every horizon. Noise factor on D5 so far: MSG / MS = 2.68x (the "worsens" side); ESG against ES decides it.
