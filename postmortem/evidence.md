@@ -631,3 +631,19 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   1.570. The cap's model is below the shrunken copy at t1-t6 and fades; the control is above zeros from t2 on.
   E4's MSE-only arm M0 (beta1 0) fades from step 100: fade 0.17 / 0.03 / 0.02 at steps 100 and 200 (t1 / t4 / t8
   MSE 0.317 / 0.819 / 0.908, then 0.289 / 0.767 / 0.916).
+- How shrunken latents decode (bench/shrink_decode.py; 2027-01-01 ~00:35 UTC). Decoding alpha x (normalised latent)
+  of real images, relative to the unshrunk decode (brightness / contrast = per-image std):
+
+  | alpha | E1 control VAE, anime, 9000 steps (256 images) | rehearsal VAE, Moving MNIST, 30 min (192 frames) |
+  |---|---|---|
+  | 0.9 | x1.013 / x0.940 | x0.320 / x0.399 |
+  | 0.8 | x1.026 / x0.874 | x0.081 / x0.078 |
+  | 0.6 | x1.047 / x0.727 | x0.029 / x0.015 |
+  | 0.4 | x1.059 / x0.560 | x0.021 / x0.014 |
+  | 0.0 | x1.069 / x0.270 | x0.014 / x0.013 |
+
+  The anime VAE washes frames out toward an average image in proportion to alpha; the rehearsal VAE has a cliff
+  (a 10% shrinkage removes ~2/3 of the frame). The rehearsal's "fade to black" is mostly its weak VAE on a black
+  background; on natural frames the same regression to the mean would show as a gradual loss of contrast. The
+  latent energy ratio transfers between the two; the brightness ratio does not.
+

@@ -491,6 +491,11 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
      zeros from t+2 on, at 72-84% brightness: its critics keep the frames' energy but not the motion. The cap
      traded one failure for another. With the MSE in charge, predictions regress to the mean latent and fade;
      with the critics in charge, frames keep texture but lose the dynamics.
+   - The rehearsal exaggerates the fading (`bench/shrink_decode.py`; evidence.md). Its VAE (30 CPU minutes) turns
+     a latent shrunk by 10% into a frame 32% as bright; the anime VAE of E1 (9000 steps) keeps brightness and
+     loses contrast in proportion (alpha 0.8: contrast x0.87; the mean latent: x0.27). On Task 5's natural frames,
+     a world model that regresses to the mean should wash out toward an average frame, not go black. The latent
+     energy ratio reads the same on both; the brightness ratio does not.
    - Now logged by Task 5's evaluation (*tested*): the zeros and shrunken-copy baselines and the energy ratio
      E[pred^2] / E[gt^2] per horizon (`zero_latent_mse`, `shrunk_copy_latent_mse`, `wm_latent_energy`; alpha is
      fitted once per session on fixed training clips). In Colab's `worldgan/metrics.jsonl`, a world model has
