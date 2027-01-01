@@ -37,6 +37,12 @@ in which to rerun the notebooks. The CPU benches behind it are in `postmortem/be
 The first Colab runs' results are in the post-mortem's "Results at a glance" table; results of the reruns will be
 added there.
 
+**World-model loss A/B (January 2027):** `notebooks/06_world_model_loss_ab.ipynb` (guide:
+`notebooks/06_world_model_loss_ab.md`) trains Task 5's world model, at a small size, on coloured Moving MNIST on a
+T4 GPU, with the MSE loss against a two-sample scoring rule (energy score; multi-scale CRPS as an optional third
+arm), and reports the readings fixed before any GPU run. Task 5's world-GAN stage can use the same scores through
+`Task5Config.wm_score` (default `"mse"`, the original loss; see the post-mortem's run plan).
+
 ---
 
 # Cocogoat - A Progressive DCGAN (2022)
