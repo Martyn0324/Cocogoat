@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~17:33 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~18:42 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -543,6 +543,12 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   NO CLEAR EFFECT (lr-limited needed <= 0.8x at both); t8 1.11x. Beside: train / held-out t4 0.39 (TW 0.80),
   brightness 0.67 / 0.46 / 0.38, stroke F1 t4 0.38 (copy 0.19), held-out t4 lowest at 3100 (0.429) then rising.
   Consequence as fixed in E6 HA5: no world-model lr port; HA5 (running, ends ~17:30-18:00) is information only.
+  HA5 RESULT (ended 18:39 UTC, post hoc 18:40; $S/e6/ha5_read.py): H1 corrected mean t1 0.165 / t4 0.479 (0.78x /
+  0.81x HA's) -> NO CLEAR EFFECT (t4 misses <= 0.8x by 0.003); H2 stroke F1 t4 0.342 in-run (+0.066) / 0.369 post
+  hoc (+0.143) -> BETTER PLACED. Beside: brightness 0.86 / 0.86 / 1.02 (post hoc 0.93 / 1.09 / 1.01), energy score
+  0.88-0.98x HA's, D5 0.027 post hoc (HA 0.122), training / held-out t4 0.84 (LR5 0.39), R4: fragments near the
+  true places in 3 of 4 clips, no whole digit ($S/e6/ha5_t4_compare.png). Information only, as fixed. Recorded:
+  evidence.md (E6, after LR5), postmortem.md (root cause 10, E6 bullet).
   Recorded: evidence.md "E6", postmortem.md (root cause 10 E6 bullet, summary table).
   FULL TEST SUITE ~14:49 UTC caught test_notebooks_are_what_their_generator_writes failing since d115043 (09:31):
   the wm_score comment was added to notebooks/05_task5_world_gan_1024.ipynb but not to tools/make_notebooks.py

@@ -567,7 +567,11 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
      0.46 of the real frames against 0.06), but it soon fits its 360 training clips far better than new ones
      (training / held-out error at t+4 0.39, at the default rate 0.80), and its held-out error at t+4 was lowest
      halfway through the run. At this rate the bench's limit becomes generalisation from 360 clips. Not ported:
-     Task 5's learning rate stays as it is. Haar CRPS at the same 5x rate (HA5): *running*, information only.
+     Task 5's learning rate stays as it is. Haar CRPS at the same 5x rate (HA5, information only, as fixed since
+     the MSE run did not pass): its strokes land better than at the default rate (stroke F1 at t+4 0.34 against
+     0.28 in the run, 0.37 against 0.23 post hoc), its mean error falls about 20% (0.81x at t+4, just short of
+     the rule's 0.8x), it keeps the brightness (0.86-1.02 of the real frames) and, unlike the MSE model at the
+     same rate, it does not memorise its training clips (training / held-out error at t+4 0.84 against 0.39).
    - *Candidate fix, passes its rules on the CPU bench: multi-scale CRPS* (E5b's MS, criteria fixed before the
      run, R2 amended before any E5b result; evidence.md, "E5b"). The same two-sample rollout, scored by the CRPS
      of every latent value at four scales (the 8x8 latent grid average-pooled by 1, 2, 4 and 8), keeps the

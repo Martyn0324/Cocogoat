@@ -1089,3 +1089,26 @@ printed the multiplied schedule (checked 11:20 UTC).
     at t4, less fading), but on 360 clips it soon fits them better than it generalises, and at t8 it is worse
     than TW. At this lr the bench's full-data limit is generalisation from 360 clips. Consequence as fixed (E6
     HA5's readings): LR5 not lr-limited -> no world-model lr option for Task 5; HA5 reported as information.
+- HA5 (HA's options with `--lr_mult 5`; readings fixed ~14:09 UTC before it started; ended 18:39 UTC, post hoc
+  18:40; information only, as fixed, since LR5 was not lr-limited). Readings at step 6000 against HA's:
+  - H1 (learning): 4-sample mean's latent MSE corrected for ensemble size, t1 0.165 / t4 0.479 against HA's 0.211
+    / 0.595 (0.78x / 0.81x) -> no clear effect (helps needed <= 0.8x at both: t4 misses by 0.003; all finite).
+  - H2 (strokes in place): stroke F1 at t4 0.342 in the run's evaluation (HA 0.276, +0.066) and 0.369 post hoc
+    (HA 0.226, +0.143) -> better placed (both >= +0.05).
+  - Beside, as fixed: brightness 0.86 / 0.86 / 1.02 of the real frames at t1 / t4 / t8 in the run (post hoc 0.93
+    / 1.09 / 1.01; HA 1.10 / 0.99 / 0.88); latent energy 0.95 / 0.97 / 0.93; energy score 0.88-0.98x HA's and
+    0.70-0.75x TW's at t1-t8; D5 0.027 post hoc (HA 0.122), mean over the last 26 evaluations 0.061 (sd 0.034;
+    HA 0.171, sd 0.040); single-sample MSE 0.293 / 0.833 / 1.133 (LR5 0.142 / 0.458 / 0.798, HA 0.407 / 1.109 /
+    1.382: a sample of a calibrated model carries its spread); training / held-out MSE at t4 0.84 (LR5 0.39, HA
+    0.98); stroke F1 0.58 / 0.34 / 0.18 (LR5 0.76 / 0.38 / 0.19, HA 0.52 / 0.28 / 0.11, copying the last frame
+    0.62 / 0.19 / 0.10).
+  - R4, the t4 frames looked at (e6/HA5_rollout_06000.png against e5c/HA_rollout_06000.png, rows 2-3 of each clip,
+    column 8), not a reading: HA5 draws fragments of the real digits in or near their true places in 3 of the 4
+    clips (clip 3's yellow digit, its left half in place; a short stroke at the top of clip 1's real stroke; a blob
+    at the foot of clip 4's digit) and only dots in clip 2 (whose real frame is faint); no whole digit. HA draws
+    fuller strokes, clip 1's displaced below and right of the real one, blobs near the digits in clips 3 and 4.
+  - What it means (not a reading): the higher lr helps the Haar model place strokes (H2) and match the real
+    frames' energy at every scale (D5 a quarter to a third of HA's) without fading, and its mean error falls about 20% (just
+    short of H1's bar at t4). Unlike the MSE model at the same lr (LR5), it does not memorise its training clips
+    (training / held-out 0.84 against 0.39). It still places strokes only about as well as LR5 and far from the
+    1-2 px references (stroke F1 0.97 / 0.80 for true frames shifted 1 / 2 px).
