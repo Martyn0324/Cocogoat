@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~11:20 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~11:40 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -598,6 +598,11 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   F2 result (04:31): FD 1336.6 vs L_hold's 1250.7 at step 4000 (1.069x): inside 0.90x-1.10x; no failure
   signature (pair spread falls 0.965 -> 0.620, FD keeps falling) -> inconclusive. The image critic's gap climbs
   2.08 -> 2.82 while L_hold's falls 1.72 -> 1.11 (evidence.md, E3 table).
+  F1 result (step 4000 logged 11:38 UTC, 2027-01-01): FD 1551.0 vs L_hold's 1250.7 (1.240x) -> HURTS by the
+  fixed rule. fd_rec 155.4 (<= 1.10x 209.1: reconstructions improved, PSNR 23.52 dB); no failure signature (pair
+  spread falls 0.994 -> 0.553, FD keeps falling); FD ratio 1.02x at 500 rising to 1.24x; F1/F2 1.16x at 4000.
+  Recorded in evidence.md (E3, F1 table) and postmortem.md (Task 3 root cause 2 (g)). F3 started 11:38 (dec/F3;
+  f3.sh set e5r/HOLD at F1's step 4000); ~10.7 h of F1's elapsed time -> F3 step 4000 ~22:00-22:30 UTC.
   F3, readings fixed 2027-01-01 ~05:15 UTC, before it starts (seen by then: F2 complete; F1 to step 1500: FD
   1.019x / 1.023x / 1.051x L_hold's at 500 / 1000 / 1500, fd_rec 209.1 -> 203.8 -> 192.9 -> 183.9, psnr_rec
   22.28 -> 22.90 dB). F1's exact arguments with --dec_adv 0: the decoder trains on its reconstruction anchor
@@ -663,7 +668,7 @@ restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced a
 1. When results land, fill the "running" items in postmortem.md: E5b done (MS, MSG, ESG; Task 5 root cause
    10), E5c (HA ~13:35, MS4 ~14:00: $S/e5/readings.py e5c MS=3 HA=n MS4=n), E6 (O16, LR5: readings fixed in
    "E6 READINGS"), E3 (F2 done,
-   inconclusive; F1 ~11:40 after the OOM restart, then F3 ~22:00; Task 3 root cause 2 (g)). GPU A/B: the user
+   inconclusive; F1 done 11:38: hurts; F3 running, ~22:00-22:30; Task 3 root cause 2 (g)). GPU A/B: the user
    runs notebook 06; read its report against the readings fixed above (C1-C5). (Done: pan proxy, L_hold vs L_def, L_lat,
    V_crop32, seams A/B, Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res, E1, E2, the cap A/B, E4,
    E5: fails, evidence.md "E5".)

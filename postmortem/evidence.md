@@ -579,6 +579,35 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   Precision 0.131 vs 0.137; recall 0.0035 vs 0.0220 (small counts: 0.0050 vs 0.0060 at step 3500). So a
   real-pixel critic alone is not a fix; F1 (the same critic with the decoder fine-tuned) tests whether it becomes
   one when the decoder can respond.
+- E3, F1: the same real-pixel critic with the decoder fine-tuned in the stage (`--img_real pixels --dec_ft 1`,
+  encoder frozen; the decoder's adversarial gradient scaled at its last layer to 0.1x a reconstruction anchor's,
+  L1 + LPIPS on posterior samples of training images). L_hold's exact arguments otherwise, one seed, against
+  L_hold; logged step 4000 at 11:38 UTC on 2027-01-01. FD from ResNet-18 features at 64 px (the bench's), fd_rec /
+  psnr_rec = the tuned decoder's reconstructions of held-out images (fd_vae, the frozen decoder's, 209.1):
+  | step | FD F1 / L_hold (ratio) | fd_dec F1 / L_hold | critic gap F1 / L_hold | pair spread F1 / L_hold | fd_rec | psnr_rec |
+  | 500 | 3586 / 3520 (1.019) | 3006 / 2940 | 2.37 / 2.34 | 1.308 / 1.287 | 203.8 | 22.55 |
+  | 1000 | 2723 / 2660 (1.023) | 2206 / 2114 | 2.10 / 1.72 | 0.994 / 1.054 | 192.9 | 22.74 |
+  | 1500 | 2288 / 2177 (1.051) | 1787 / 1662 | 2.15 / 1.48 | 0.818 / 0.890 | 183.9 | 22.90 |
+  | 2000 | 2007 / 1829 (1.097) | 1534 / 1334 | 2.30 / 1.47 | 0.805 / 0.849 | 175.0 | 23.05 |
+  | 2500 | 1938 / 1636 (1.185) | 1481 / 1168 | 2.38 / 1.38 | 0.830 / 0.835 | 170.8 | 23.19 |
+  | 3000 | 1798 / 1477 (1.217) | 1351 / 1026 | 2.47 / 1.28 | 0.760 / 0.816 | 165.7 | 23.30 |
+  | 3500 | 1653 / 1383 (1.195) | 1225 / 959 | 2.58 / 1.20 | 0.642 / 0.795 | 158.9 | 23.42 |
+  | 4000 | 1551 / 1251 (1.240) | 1128 / 863 | 2.49 / 1.11 | 0.553 / 0.743 | 155.4 | 23.52 |
+  Rule (fixed before the run): helps if FD <= 0.90x L_hold's at step 4000 and fd_rec <= 1.10x fd_vae; hurts if FD
+  >= 1.10x L_hold's or the image critic shows the failure signature; else inconclusive. FD is 1.240x -> "hurts"
+  (prediction: unknown). The reconstruction condition holds with room to spare: the tuned decoder reconstructs
+  held-out images better than the frozen one (fd_rec 209.1 -> 155.4, PSNR 22.28 -> 23.52 dB). The failure
+  signature is absent (pair spread falls, FD keeps falling). Against the frozen-decoder arm F2 (same critic, same
+  arguments): FD 1.16x F2's at step 4000 (1551 / 1337). Precision 0.085 vs L_hold's 0.137 (F2 0.131); recall
+  0.003 vs 0.022 (F2 0.0035; small counts). So the decoder was not degraded as a reconstructor, yet samples
+  decoded by it got worse as the run went on (FD ratio 1.02x at step 500, 1.10x at 2000, 1.18x-1.24x from 2500).
+  F1 resumed twice from its checkpoints (container restart: at step 1001; OOM kill at 07:47, my error: at step
+  2501). The checkpoint restores the generator, EMA, critics, decoder, all optimisers and torch's random state
+  (the bench's only random source; not checked bit for bit on this bench); the FD ratio shows no jump at
+  either resume (1.023x at 1000, 1.051x at 1500; 1.185x at 2500, 1.217x at 3000). My reading, not tested: either the decoder's adversarial gradient absorbs part of the critic's
+  pressure that should reach the generator, or the decoder moving during the stage (the generator chases a
+  changing map) slows the generator. F3 (the anchor alone, `--dec_adv 0`, the same random draws) separates the
+  two; its readings were fixed at ~05:15 UTC, before it started (CHECKPOINT.md).
 
 ## Task 5 dress rehearsal and the wm_adv_cap A/B (bench/t5_rehearsal.py; 2026-12-31)
 - Setup: Task 5's own run() with prepare_data and the feature network monkeypatched: coloured Moving MNIST (2

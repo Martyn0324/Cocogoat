@@ -304,7 +304,13 @@ noise only: one training run per arm).
    step 4000 (inside the 0.90x-1.10x band; 0.98x-1.07x over its eight evaluations), while its image critic's
    gap climbs from 2.08 to 2.82 against the control's fall to 1.11. A critic shown real pixels tells them from
    decoded fakes ever more easily, and the generator cannot close that gap through a frozen decoder: a
-   real-pixel critic alone is not a fix. The fine-tuned-decoder arm F1 is *running* (CPU bench, ~12:30 UTC).
+   real-pixel critic alone is not a fix. The fine-tuned-decoder arm F1 *hurts* under its rule: FD 1.24x the
+   control's at step 4000, up from 1.02x at step 500 and 1.18x-1.24x over the last four evaluations (1.16x the
+   frozen-decoder arm's), while its decoder reconstructs held-out images better than the frozen one
+   (reconstruction FD 209 -> 155, PSNR +1.2 dB). The decoder was not degraded as a reconstructor, yet the samples
+   it decodes got worse: keeping the reconstructions intact is not enough. Not adopted. Whether the decoder's
+   adversarial gradient or its moving during the stage is to blame is what the anchor-only control F3 tests
+   (*running*, CPU bench, ~22:00 UTC).
 
 **Cost** (*measured* FLOPs, `bench/task3_cost.py`): ~90 GFLOPs per sample and step, of which the image critic
 is 52%, the decoder 23% (its two decodes of real latents 9%), the generator 12% and the latent critic 12%. No cheap
