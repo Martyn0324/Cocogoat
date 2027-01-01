@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~19:53 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~21:15 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -105,7 +105,32 @@ escapes); the rest are unused imports in older code, left alone.
 Full suite after 2e1bc7f: 74 passed (203 s, OMP_NUM_THREADS=1); after 9357f6c: 79 passed. Run tests with
 OMP_NUM_THREADS=1 while benches run: with default threads one smoke test took 155 s instead of 12 s.
 
-## Running jobs ($S = /tmp/claude-0/s/896917236125/scratchpad; the scratchpad survived three worker restarts)
+## Running jobs ($S = /tmp/claude-0/s/896917236125/scratchpad; the scratchpad survived four worker restarts)
+FOURTH RESTART 2027-01-01 ~20:46 UTC (uptime 36 s at 20:47:54; scratchpad, repo and venv kept) killed F3, F4, D1,
+the F3 snapshot script, the after-run chains and the watcher. Found while relaunching: lgan_bench.py resumed at
+N + 1 from a resume.pt written after step N's evaluation and before its training step, so a resumed run was one
+update short and its random stream a step ahead (a resume changed the result). Fixed: it redoes step N from the
+saved random state and skips the evaluation already logged. Checked on the real bench ($S/f4/rc/rc.sh: F4's
+arguments, 6 steps, evaluations at 0/3/6, resumed from the step-3 resume.pt): the fixed code's final.pt equals the
+uninterrupted run's in all 194 tensors and its step-6 row matches; the committed code's differs in all 194. Unit
+test tests/test_lgan_bench.py::test_a_resumed_run_ends_exactly_as_the_uninterrupted_one fails on the committed
+code (33 generator tensors differ) and passes on the fix (full suite 21:16 UTC: 109 passed in 378 s,
+OMP_NUM_THREADS=1). Runs are unchanged when not resumed (the new condition
+is the old one when `resumed` is False). Earlier runs that resumed under the old code, from their logs: F1 (at
+1001 and 2501), F2 (2501), L_def (1, twice from the same resume.pt), L_hold (1), L_lat (1501): each ran 1 or 2
+of its 4000 updates fewer and went on with another random stream, which is another valid run of the same
+recipe (as a reseed). I keep their verdicts: one update in 4000 is far below the effects the readings measure,
+and these single-seed runs already carry seed noise. vae_bench.py and gan_bench.py have the same N + 1 resume
+(C0, C1, C2 branched at 7001 from the same copied resume.pt, so alike; V_resize resumed at 1); wm_pan_bench.py
+and t5_mse_only.py resume at N. Resumed now with the fix: F3 at its step-3000 training step (20:58), F4 at step
+0 (20:58; its resume.pt was from the step-0 evaluation); D1 (t5_mse_only.py, already exact) from its step-1000
+checkpoint (20:49; rows 1100-1200 are recomputed, the json is rewritten from the checkpoint's rows).
+Relaunch after another restart (each script is idempotent and resumes): `for f in $S/dec/f3.sh $S/dec/f4.sh
+$S/dec/decswap/snap_r.sh $S/dec/decswap/chain_r.sh $S/dec/decswap/chain2.sh $S/dec/f4chain.sh $S/e6/e6e.sh; do
+setsid nohup $f >> ${f%.sh}_r.out 2>&1 < /dev/null & done`, then the watcher $S/e6/wait16.sh as a background task.
+snap_r.sh = snap.sh without 2500/3000 (done); chain_r.sh = chain.sh without part 1 (done). Pace: F3 10.9 s/step
+(1000 left: ~00:00 UTC 2 January, then f3_read, the full swap and U1/A1), D1 1.25 s/step (~22:50), F4 ~07:00-09:00
+UTC 2 January.
 Third restart 2027-01-01 ~02:51 UTC killed every job (details in the E5/E5b block below). For the jobs running
 now, after a restart run `cd $S && setsid nohup ./relaunch2.sh > relaunch2.log 2>&1 < /dev/null &`: it restarts
 $S/dec/orch.sh (F1, F2) and $S/e5r/orch.sh (E5, E5b); every arm resumes from its checkpoint. relaunch.sh (below)
@@ -986,9 +1011,9 @@ restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced a
 ## Next steps
 1. When results land, fill the "running" items in postmortem.md: E5b done (MS, MSG, ESG; Task 5 root cause
    10), E5c done (HA, MS4: suggested value "haar"), E6 (O16, O16L5, LR5, HA5, D4 done; D4 ported as
-   wm_lr_mult; D1 running, ~23:00-23:30: its result decides whether the Colab A/B of wm_lr_mult is suggested),
-   E3 (F2 done, inconclusive; F1 done 11:38: hurts; F3 running, ~22:30, then the full swap and U1/A1; F4
-   running, ~06:30-07:30 UTC 2 January; Task 3 root cause 2 (g)). GPU A/B: the user
+   wm_lr_mult; D1 running, ~22:50-23:00: its result decides whether the Colab A/B of wm_lr_mult is suggested),
+   E3 (F2 done, inconclusive; F1 done 11:38: hurts; F3 running, ~00:00 UTC 2 January after the restart, then
+   the full swap and U1/A1; F4 running, ~07:00-09:00 UTC 2 January; Task 3 root cause 2 (g)). GPU A/B: the user
    runs notebook 06; read its report against the readings fixed above (C1-C5). (Done: pan proxy, L_hold vs L_def, L_lat,
    V_crop32, seams A/B, Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res, E1, E2, the cap A/B, E4,
    E5: fails, evidence.md "E5".)

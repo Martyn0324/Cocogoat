@@ -235,7 +235,7 @@ def main():
         return d
 
     t0, hist = time.time(), []
-    start = 0
+    start, resumed = 0, False
     ck = out / "resume.pt"
     if ck.exists():  # resume after an interrupted run
         st = torch.load(ck, weights_only=False)
@@ -245,8 +245,11 @@ def main():
         for sl in slots:
             sl.critic.D.load_state_dict(st["D_" + sl.name]); sl.opt.load_state_dict(st["opt_" + sl.name])
         torch.set_rng_state(st["rng"])
-        start, t0 = st["step"] + 1, time.time() - st["elapsed"]
-        print(f"resumed at step {start}", flush=True)
+        # resume.pt is written after step N's evaluation and before its training step: redo that training step from
+        # the saved random state, skipping the evaluation already logged, as the uninterrupted run continued (the
+        # loop used to restart at N + 1, one update fewer and the random stream one step ahead)
+        start, t0, resumed = st["step"], time.time() - st["elapsed"], True
+        print(f"resumed at step {start} (its training step)", flush=True)
     for step in range(start, args.steps + 1):
         progress = step / args.steps
         lr = cosine_interp(*args.lr, progress)
@@ -258,7 +261,7 @@ def main():
         ot_w = log_cosine_interp(*args.ot, progress) if max(args.ot) > 0 else 0.0
         for opt in [opt_G] + [s.opt for s in slots]:
             set_optimizer_hparams(opt, lr=lr, beta2=beta2)
-        if step % args.eval_every == 0:
+        if step % args.eval_every == 0 and not (resumed and step == start):
             rec = evaluate(step)
             if hist:
                 rec.update({k: float(np.mean([h[k] for h in hist])) for k in hist[0]})

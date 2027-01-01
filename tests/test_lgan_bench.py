@@ -47,3 +47,63 @@ def test_two_values_ramp_from_the_anchor_alone_to_the_end_value():
 def test_more_than_two_values_are_refused():
     with pytest.raises(ValueError):
         B.dec_adv_at([0.0, 0.1, 0.2], 0.5)
+
+
+def _tiny_bench_run(tmp_path, monkeypatch, out):
+    """Six steps of the bench (evaluations at 0, 3 and 6) on random images with a tiny VAE, the decoder fine-tuned
+    as in F3/F4; the ResNet-18 features are pooled pixels and LPIPS has random weights (no downloads)."""
+    import sys
+
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+
+    from cocogoat.losses.perceptual import PerceptualLoss
+    from cocogoat.models.vae import VAE, VAEConfig
+
+    vae_path, data_path = tmp_path / "vae.pt", tmp_path / "data.npy"
+    if not vae_path.exists():
+        torch.manual_seed(0)
+        cfg = VAEConfig(channels=(16, 16, 32, 32), blocks=(1, 1, 1, 1), mid_blocks=1, heads=2, expansion=2.0)
+        import dataclasses
+        torch.save({"vae_config": dataclasses.asdict(cfg), "vae": VAE(cfg).state_dict()}, vae_path)
+        np.save(data_path, np.random.default_rng(0).integers(0, 256, (160, 64, 64, 3), dtype=np.uint8))
+    monkeypatch.setattr(B, "features", lambda x, bs=250: F.adaptive_avg_pool2d(x, 2).flatten(1).double().numpy())
+    monkeypatch.setattr(B, "PerceptualLoss", lambda device: PerceptualLoss(device, random_weights=True))
+    monkeypatch.setattr(sys, "argv", ["lgan_bench.py", "--vae", str(vae_path), "--data", str(data_path), "--out",
+                                      str(out), "--steps", "6", "--eval_every", "3", "--eval_n", "500", "--n_test",
+                                      "64", "--batch", "4", "--g_width", "16", "--g_depth", "2", "--d_width", "16",
+                                      "--img_real", "pixels", "--dec_ft", "1", "--dec_adv", "0", "0.2"])
+    threads = torch.get_num_threads()
+    try:
+        with torch.random.fork_rng():
+            B.main()
+    finally:
+        torch.set_num_threads(threads)
+
+
+def test_a_resumed_run_ends_exactly_as_the_uninterrupted_one(tmp_path, monkeypatch):
+    """resume.pt is written after step N's evaluation and before its training step. A resumed run must redo that
+    step from the saved random state and not log step N again; it used to restart at N + 1, one update short with
+    the random stream a step ahead, so a restart changed the run's result."""
+    import json
+    import shutil
+
+    import torch
+
+    _tiny_bench_run(tmp_path, monkeypatch, tmp_path / "A")
+    assert torch.load(tmp_path / "A" / "resume.pt", weights_only=False)["step"] == 3  # left by the step-3 evaluation
+    (tmp_path / "B").mkdir()
+    shutil.copy(tmp_path / "A" / "resume.pt", tmp_path / "B" / "resume.pt")  # as if A had been killed after it
+    _tiny_bench_run(tmp_path, monkeypatch, tmp_path / "B")
+    fa, fb = (torch.load(tmp_path / d / "final.pt", weights_only=False) for d in ("A", "B"))
+    assert fa.keys() == fb.keys() == {"G", "G_ema", "decoder"}
+    for k in fa:
+        assert fa[k].keys() == fb[k].keys()
+        different = [n for n in fa[k] if not torch.equal(fa[k][n], fb[k][n])]
+        assert not different, f"{k}: {len(different)} tensors differ, e.g. {different[:3]}"
+    la, lb = ([json.loads(r) for r in open(tmp_path / d / "log.jsonl")] for d in ("A", "B"))
+    assert [r["step"] for r in la] == [0, 3, 6]
+    assert [r["step"] for r in lb] == [6]  # step 3 was evaluated and logged before the checkpoint
+    drop = lambda r: {k: v for k, v in r.items() if k != "elapsed"}  # noqa: E731
+    assert drop(la[-1]) == drop(lb[-1])
