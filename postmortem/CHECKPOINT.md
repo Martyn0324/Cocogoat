@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~18:42 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~18:57 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -750,6 +750,25 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   0.22x L_hold's. F1's FD excess over L_hold (+301.4) is 59% mean term (+177.1: its samples' average features
   moved away from the reals') and 41% covariance term (+124.3). Mean pairwise feature distance over the reals':
   L_hold 1.047, F1 1.038, F2 1.000. Recorded: evidence.md (E3, after the F1 paragraph), postmortem.md (g).
+  USER'S DECISION (~18:50 UTC): keep F1's verdict ("hurts", not adopted) for now; with F3's result, check whether
+  the decoder is degraded and, if it is, how much of that is acceptable.
+  E3 POST HOC, DECODER SWAP (readings fixed 2027-01-01 ~18:57 UTC, the commit that adds this text, before computing
+  anything; runs when F3's final.pt exists: $S/dec/decswap/). 2000 EMA samples from each of L_hold, F2, F1 and F3
+  at step 4000, the same latent draws for all (seed 0, as the FD split), each set decoded by the original decoder
+  D0 and by F1's and F3's tuned decoders (12 sets): FD against the 2000 held-out reals (the bench's ResNet-18
+  features at 64 px), mean and covariance terms, precision / recall (k = 3); and the 2000 held-out posterior means
+  decoded by each decoder (fd_rec; PSNR on the first 500, as the bench). Readings:
+  S1 (is a tuned decoder worse at decoding generated latents?): for D_X = D_F1 and D_F3, FD(G, D_X) / FD(G, D0)
+  for G = L_hold and G = F2 (generators trained against D0). Degraded if >= 1.05 for both; improved if <= 0.95
+  for both; otherwise no clear change. (The latents are paired; FD moved 0.9-1.5% between two draws of different
+  latents in the FD split, so 5% is more than 3x that.)
+  S2 (is it a better reconstructor?): fd_rec(D_X) / fd_rec(D0): improved if <= 0.90, degraded if >= 1.10 (rule
+  (iii)'s threshold), else no clear change; PSNR beside.
+  S3, beside (no thresholds): for X = F1 and F3, FD(G_X, D_X) - FD(G_F2, D0) (the run against the frozen-decoder
+  run) split into a decoder part FD(G_X, D_X) - FD(G_X, D0) and a generator part FD(G_X, D0) - FD(G_F2, D0); the
+  logged FD ratios to F2 at every evaluation (is the gap closing by step 4000?).
+  Prediction: S1 no clear change for both decoders (the generators' own error dominates: FD ~1300 against the
+  decoder's 209); S2 improved for both; S3: F1's excess mostly on the generator side.
 - NOTEBOOK 06: HA ARM AND RUN ALL (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
   gives readable results from "Run all"). Done ~17:33 UTC, not yet run on a GPU:
   - ARMS = TW, ES, HA ('--loss haar', the CPU run's options); MS stays optional. READINGS FOR HA, fixed ~17:18 UTC
