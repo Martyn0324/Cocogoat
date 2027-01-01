@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~14:55 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~16:52 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -551,6 +551,35 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   FULL SUITE after the fix (ended 14:55 UTC): 99 passed in 308 s (warnings only: torchvision's "pretrained"
   deprecation in the LPIPS test, and fid.py's KID dividing by m (m - 1), which is 0 when a smoke test scores a
   single sample: m = min(subset, reals, fakes) = 1 gives NaN KID there; real evaluations score thousands).
+  E6 D4, readings fixed 2027-01-01 ~16:52 UTC (the commit that adds this text), before it starts. Seen by then:
+  LR5's result; HA5's in-run rows to step 3400 (information only). Why: LR5 fits its 360 training clips far
+  better than new ones (training / held-out MSE at t4 0.39, TW 0.80) and its held-out t4 error was lowest at step
+  3100, then rose: at 5x the lr the bench may be limited by its data. Task 5 trains on 950 clips of 72 frames,
+  7.9x the bench's 360 x 24 (both also on mirror images). Run: LR5's exact options (--loss mse, --lr_mult 5, 6000 steps,
+  pace 1.667e-4, --ens 4, --train_eval 40, --save) with --train_clips 1440 --emb_ref_train 360. Bench change
+  (t5_rehearsal.make_data ref_train, t5_mse_only --emb_ref_train, default 0 = as before): the clip embeddings are
+  centred on the clips a 360-clip run has, so the first 360 training clips, the 40 held-out clips and the
+  conditioning vectors of both are LR5's bit for bit (checked, $S/e6/d4check/check.py: frames and vectors equal;
+  the default gives the same data as before; without the option the held-out vectors would move by up to 0.008,
+  cosine >= 0.998); TW's options still reproduce TW.json's rows at steps 0 / 100 / 200 and the last check's
+  (compat_lr) exactly, every key but sec ($S/e6/compat_d4: COMPAT PASS, so notebook 06's bench is unchanged).
+  The one change is 1080 more training clips (and the batches drawn from them). Then post-hoc
+  evaluations of D4 and LR5 (a second draw each). Launcher $S/e6/e6d.sh; outputs $S/e6/D4.json / .txt / .pt,
+  post_D4.json, post_LR5.json. ~2.5-3 h.
+  Reading at step 6000, against LR5 at step 6000 (the runs' own evaluations, as LR5's reading was):
+    G1 (generalisation): held-out single-sample latent MSE at t1 and t4 against LR5's (0.142 / 0.458): more clips
+    help if <= 0.90x at both (<= 0.128 and <= 0.412); hurt if any logged value is non-finite or >= 1.10x at t1 or
+    t4; otherwise no clear effect.
+    Reported beside (no thresholds): training / held-out MSE at t4 (LR5 0.39: the memorisation the reading is
+    about), t8 against LR5's and TW's, the held-out t4 minimum and its step (LR5 0.429 at 3100), the averages over
+    steps 3500-6000 (LR5 0.144 / 0.452), brightness (LR5 0.67 / 0.46 / 0.38), stroke F1 (LR5 0.76 / 0.38 / 0.19),
+    energy score against LR5's and TW's, the post-hoc draws of D4 and LR5, the t4 frames.
+  Consequences: G1 helps -> at 5x the lr the bench's world model is limited by its 360 clips and generalises
+  better with more: port an opt-in world-model lr multiplier to Task 5 (default 1.0: the current schedule bit for
+  bit, with a test), suggested for a Colab A/B (untested with the critics). No clear effect or hurts -> 4x the
+  clips is not what limits it at this lr: no port; root cause 10 stays open, with this result recorded.
+  Prediction: t4 improves (the minimum at 3100 and the rise after it are the memorisation signature); t1
+  uncertain (LR5's t1 stayed flat from ~3000, lowest 0.1395 at 5400), so G1 as a whole is uncertain.
   GPU A/B (user ~07:50: "I think ES was doing better than TW there... we'd need to do it in Colab, at least using
   a Tesla T4 GPU"; asked for a notebook, supersedes the E6 question): notebooks/06_world_model_loss_ab.ipynb (+
   .md). TW and ES at 6000 steps (the CPU schedule) and 30000 (5x longer), same bench with --device cuda, same VAE

@@ -35,13 +35,15 @@ from cocogoat.models.world import WorldModelConfig  # noqa: E402
 from cocogoat.tasks.common import apply_overrides, parse_override  # noqa: E402
 
 
-def make_data(mnist: str, n_train: int, n_hold: int, frames: int):
+def make_data(mnist: str, n_train: int, n_hold: int, frames: int, ref_train: int = 0):
     clips = np.concatenate([colored_moving_mnist(load_mnist_digits(mnist, True), n_train, frames, 64, 2, seed=0),
                             colored_moving_mnist(load_mnist_digits(mnist, False), n_hold, frames, 64, 2, seed=1)])
     n = len(clips)
     mid = torch.from_numpy(clips[:, frames // 2]).permute(0, 3, 1, 2).float() / 127.5 - 1
     f = features(mid)
-    f -= f.mean(0)
+    # ref_train > 0 centres on the first ref_train training clips and the held-out ones (0: on all clips), so a
+    # run with more training clips keeps the conditioning vectors of a run with ref_train (postmortem E6 D4)
+    f -= (f[np.r_[0:ref_train, n_train:n]] if ref_train else f).mean(0)
     emb = f @ (np.random.default_rng(0).normal(size=(f.shape[1], 768)) / np.sqrt(f.shape[1]))
     emb = (emb / np.linalg.norm(emb, axis=1, keepdims=True)).astype(np.float32)
     low, seg = clips.reshape(-1, 64, 64, 3), np.repeat(np.arange(n), frames)

@@ -75,6 +75,9 @@ def main():
                     help="schedule progress per step (the rehearsal's control arm: 698 steps in 0.47 of 2.5 h)")
     ap.add_argument("--train_clips", type=int, default=360)
     ap.add_argument("--hold", type=int, default=40)
+    ap.add_argument("--emb_ref_train", type=int, default=0,
+                    help="E6 D4: centre the clip embeddings as a run with this many training clips does (0: on "
+                         "all clips), so that more training clips leave the held-out clips' conditioning as it was")
     ap.add_argument("--frames", type=int, default=24)
     ap.add_argument("--beta1", type=float, default=0.0, help="Adam beta1 (Task 5's world-GAN stage uses 0)")
     ap.add_argument("--horizon", type=int, default=0, help="held-out rollout steps (0 = the training roll)")
@@ -104,6 +107,8 @@ def main():
     a = ap.parse_args()
     if a.stop_at and (not a.ckpt_every or a.stop_at % a.ckpt_every):
         ap.error("--stop_at must be a multiple of --ckpt_every")
+    if not 0 <= a.emb_ref_train <= a.train_clips:
+        ap.error("--emb_ref_train must be between 0 and --train_clips")
     if a.samples < 2:
         ap.error("--samples must be >= 2")
     torch.set_num_threads(1)
@@ -113,7 +118,7 @@ def main():
     if a.lr_mult != 1.0:
         cfg.lr = tuple(x * a.lr_mult for x in cfg.lr)
         print(f"--lr_mult {a.lr_mult:g}: lr schedule {cfg.lr[0]:.3g} -> {cfg.lr[1]:.3g}", flush=True)
-    low, seg, _, _, emb, _ = R.make_data(a.mnist, a.train_clips, a.hold, a.frames)
+    low, seg, _, _, emb, _ = R.make_data(a.mnist, a.train_clips, a.hold, a.frames, a.emb_ref_train)
     dev = torch.device(a.device)
     vae = load_vae(Path(a.run) / "vae" / "vae.pt", dev).requires_grad_(False).eval()
     lc, ls = vae.cfg.latent_channels, cfg.low_res // vae.cfg.downsample
