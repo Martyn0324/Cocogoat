@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~16:52 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~17:14 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -723,6 +723,18 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   last layer); (ii) unknown: the bench's FD is dominated by the generator's own error (FD vs decoded reals
   ~860-900 at step 4000 against the decoder's 209). Launcher $S/dec/f3.sh: starts F3 in F1's slot when F1 ends
   (e5r/HOLD for ~1 min so the world-model orchestrator does not take it); ~9 s per step -> ~10 h.
+  E3 POST HOC, FD SPLIT (reading fixed 2027-01-01 ~17:14 UTC, the commit that adds this text, before computing it).
+  The user (~17:10 UTC) asks whether F1's higher FD is a "false positive": samples more diverse than the reals,
+  which would push the feature statistics apart. Seen by then: the logged step-4000 rows (F1 precision 0.085 /
+  recall 0.003, L_hold 0.137 / 0.022, F2 0.131 / 0.0035). Script $S/dec/fdsplit/fdsplit.py: 2000 EMA samples of
+  L_hold, F1 and F2 from final.pt (step 4000), the same latent draws for all three (seed 0), decoded by each run's
+  own decoder (F1's tuned one); the bench's ResNet-18 features at 64 px against the 2000 held-out reals; FD = mean
+  term M = |mu_f - mu_r|^2 + covariance term C; spread = tr(Sigma_f) / tr(Sigma_r) and the mean pairwise feature
+  distance over the reals'; precision / recall (k = 3). Reading, on these recomputed values:
+    the over-dispersion explanation is supported if F1's tr(Sigma_f) is >= 1.10x L_hold's and above the reals'
+    and F1's recall is not below L_hold's; contradicted if F1's tr(Sigma_f) <= L_hold's, or its recall is <= half
+    of L_hold's; otherwise unclear. Also reported: which term (M or C) carries F1's FD excess over L_hold.
+  Prediction: contradicted (recall, the diversity side of precision / recall, is lower in the logged rows).
   F1 interim at 07:10 (not a reading; the rule is read at step 4000): FD 1.019 / 1.023 / 1.051 / 1.097 / 1.185x
   L_hold's at steps 500-2500 (fd_dec 1481 vs 1168 at 2500), while fd_rec falls 209.1 -> 170.8 and psnr_rec rises
   22.28 -> 23.19 dB; image critic gap 2.38 vs 1.38. F2 was at 1.048x at 2000 and 1.032x at 3000.
