@@ -754,3 +754,19 @@ points had to be checked before reading E5. All runs: CPU, 1 thread, seconds to 
   directions where the data are not Gaussian (local averages, local differences) keeps the structure. Weather
   models already use pooled and multi-scale CRPS, chosen empirically; no source read derives it this way or
   uses it for a latent video world model or a JEPA.
+- Does a larger dataset make those directions Gaussian? No (bench/score_gaussianity_check.py, MNIST training
+  digits). Excess kurtosis (0 for a Gaussian, -2 its minimum) at 600 / 6k / 60k images: centre pixel -1.80 /
+  -1.82 / -1.83 (ink or no ink: nearly two-valued); 2x2 average -1.59 / -1.63 / -1.62; 2x2 left-right difference
+  2.31 / 2.93 / 2.85 (peaked at zero, heavy tails); 4x4 top-bottom difference 0.16 / 0.25 / 0.27; 14x14 average
+  0.42 / 0.19 / 0.29; whole-image average 0.05 / 0.29 / 0.22; random unit direction (median of 200) 0.03 / 0.05 /
+  0.04. More data estimates each shape better; it does not move it toward 0. The central limit theorem is about
+  sums of many values: the mean of the centre pixel over m random images has excess kurtosis -1.82 (m = 1),
+  -0.18 (10), -0.05 (100), -0.05 (1000; 20k batches, estimation noise about 0.03). Inside one image the same
+  happens to directions that add up many pixels (random directions, the whole-image average), and the coarser
+  local differences are already close (0.27); the finest scales carry most of the non-Gaussian signal. Kurtosis
+  near 0 does not prove a distribution Gaussian; values far from 0 prove it is not. Natural images: responses of
+  oriented bandpass filters "had sharp peaks at zero, and much longer tails than a Gaussian density" (Field 1987
+  and Daugman 1989, as reviewed by Simoncelli & Olshausen, Annu. Rev. Neurosci. 24, 2001, which adds that "the
+  density along any axis of a multi-dimensional Gaussian must also be Gaussian", so this rules out a Gaussian
+  image density); the review also reports positive kurtosis for filtered natural movies (van Hateren & Ruderman
+  1998).
