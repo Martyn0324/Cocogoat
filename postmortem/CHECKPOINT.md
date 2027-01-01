@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2026-12-31 ~23:52 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~00:20 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -307,6 +307,30 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   which come every 1000 steps, ~90 min). M0 and M9 should end ~01:50 and ~02:15 UTC. M0 interim (no reading
   before 2000): step 900 t1 / t4 / t8 0.244 / 0.656 / 0.800 (0.73 / 0.77 / 0.83 x the shrunken copy), fade
   0.23 / 0.03 / 0.02.
+  Memory check (00:00, 1 s samples over 5 min): M0 and M9 stay <= 1.64 GiB between their startups (their 3.1 GiB
+  peaks were the startup: data, bank and held-out encoding); the four jobs together peaked at 9.93 GiB.
+  E5, energy-score loss, readings fixed 2027-01-01 ~00:20 UTC (code in commit b46778f), before
+  any E5 run. Why: M0 fades from step 100 while its latent MSE beats the shrunken copy (it learns some motion and
+  renders it as the conditional mean, which the decoder shows as black). The energy score (cocogoat/losses/
+  scoring.py, tested) is minimised by the true distribution of futures, not by their mean, and uses the world
+  model's existing per-token noise input (two rollouts per context). Known risk: on 1024-dim frames it can gain
+  ~30% by adding unstructured noise of the residual's size, with no digit structure; hence the visual reading R4.
+  Arms (same data, seed, schedule as M0: --steps 6000 --pace 1.667e-4 --horizon 8 --grid_every 1000 --beta1 0,
+  plus --ens 4 --train_eval 40 --save): ES (--loss energy) and TW (--loss mse: M0 reproduced; the optional
+  evaluations restore the random state, so TW's hold_wm must equal M0's bit for bit, a check of determinism).
+  Order: when M0 ends, the post-hoc train/held-out check of the A/B's two world models (--steps 0 --train_eval 40,
+  ~5 min each), then ES (1 thread); TW when M9 ends (1 thread). ES costs ~1.6x M0 per step (~4 h).
+  Readings at 6000 (tracked at 2000 and 4000):
+  - R1 fading removed: ES single-sample fade >= 0.7 at t1, t4 and t8.
+  - R2 conditional mean kept: ES ens_mean_wm <= 1.15x TW's ens_mean_wm at t1 and at t4.
+  - R3 better distributional forecast: ES ens_es < TW's ens_es at every horizon.
+  - R4 structure (visual, the 6000 grid): ES samples show digit strokes, not speckle, at t4 in >= 3 of the 4
+    clips, judged against the decoded real frames (row 2).
+  Verdict: "fixes fading (MSE-only setting)" if R1-R4 pass; "restores energy with unstructured noise" if R1 and
+  R3 pass and R4 fails; "fails" if R1 fails; otherwise "mixed", reported reading by reading. Memorisation (TW):
+  train_wm <= 0.8x hold_wm at t1 at 6000 -> present. Predictions: R1 and R3 pass, R2 passes, R4 uncertain.
+  Consequence for Task 5 if it fixes fading: an opt-in energy-score anchor for the world-GAN stage (tested code),
+  untested with the critics, recommended for an A/B on Colab; otherwise report it as tried.
 
 ## Decoder experiments (user back ~19:20 UTC; decoder = main image-quality bottleneck, user ~19:45)
 User's side conversation ("VAE crop explanation") asked: (1) what Task 3's critics see as real and whether they
