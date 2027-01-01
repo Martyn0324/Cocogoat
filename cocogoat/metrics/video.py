@@ -12,6 +12,26 @@ def psnr(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
     return 10 * torch.log10(1.0 / mse)
 
 
+def ink_mask(x: torch.Tensor, threshold: float = 0.25) -> torch.Tensor:
+    """(N, 1, H, W) bool stroke mask of images in [-1, 1]: the brightest channel above ``threshold`` on the [0, 1]
+    scale (for digits drawn in colours with one channel at full intensity, as in colored_moving_mnist)."""
+    return ((x.float().clamp(-1, 1) + 1) / 2).amax(1, keepdim=True) > threshold
+
+
+def stroke_f1(pred: torch.Tensor, real: torch.Tensor, tol: int = 1) -> tuple[float, float]:
+    """Overlap of two stroke masks (ink_mask), pooled over the batch, with ``tol`` px of tolerance: precision is the
+    share of predicted ink within ``tol`` px of real ink, recall the share of real ink within ``tol`` px of
+    predicted ink. Returns (F1, predicted / real ink pixels); F1 is 0 when nothing is predicted (a faded frame).
+    The tolerance forgives a blur or a miss of up to ``tol`` px; the ink ratio shows the blur's extra ink."""
+    k = 2 * tol + 1
+    near_p = F.max_pool2d(pred.float(), k, 1, tol) > 0
+    near_r = F.max_pool2d(real.float(), k, 1, tol) > 0
+    n_p, n_r = pred.sum().item(), real.sum().item()
+    prec = (pred & near_r).sum().item() / max(n_p, 1)
+    rec = (real & near_p).sum().item() / max(n_r, 1)
+    return (2 * prec * rec / (prec + rec) if prec + rec > 0 else 0.0), n_p / max(n_r, 1)
+
+
 def _gaussian_window(size: int = 11, sigma: float = 1.5, device=None) -> torch.Tensor:
     coords = torch.arange(size, dtype=torch.float32, device=device) - size // 2
     g = torch.exp(-coords.square() / (2 * sigma * sigma))

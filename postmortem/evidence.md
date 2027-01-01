@@ -859,3 +859,14 @@ points had to be checked before reading E5. All runs: CPU, 1 thread, seconds to 
   loss. ES and TW learned nearly the same mean; the loss decides only how the rest is shown (MSE: the average,
   which this VAE decodes as fading; energy score: calibrated noise, decoded as dots). Not yet tested by training
   longer or harder.
+- GPU A/B prepared (~07:55 UTC, the user's request): notebooks/06_world_model_loss_ab.ipynb runs TW and ES with
+  `--device cuda` at 6000 and 30000 steps; readings C1-C5 fixed in CHECKPOINT.md before any GPU run. Checks made
+  here: with the default `--device cpu`, TW's exact options reproduce TW.json's rows at steps 0, 100 and 200 (every
+  key but the wall time); a short CPU run under a torch function mode listed every tensor made without a device:
+  33 call sites, all module construction (moved to the device after), the CPU-only ResNet-18 features or the PNG
+  writer, none in the training or evaluation loop. FLOPs per training step (torch.utils.flop_counter, forward +
+  backward, batch 16): TW 49.9 G, ES 99.9 G (2 rollouts). Not run on a GPU here.
+- Stroke F1 added to the bench's evaluation (cocogoat.metrics.video.stroke_f1: decoded ink, brightest channel
+  > 0.25, within 1 px of the decoded real frame's; unit-tested). References on the 40 held-out clips
+  (bench/shift_ref.py): copy last frame 0.62 / 0.30 / 0.21 / 0.19 at t1-t4, 0.10 at t8; true frames shifted 1 px
+  0.966-0.975, 2 px 0.79-0.83 at every horizon.

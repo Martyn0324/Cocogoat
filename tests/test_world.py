@@ -76,6 +76,26 @@ def test_psnr_ssim():
     assert torch.all(ssim(x, -x) < 0.5)
 
 
+def test_stroke_f1_scores_strokes_in_place_within_one_pixel():
+    from cocogoat.metrics.video import ink_mask, stroke_f1
+    img = -torch.ones(2, 3, 32, 32)  # black frames with a 2 px wide bar in one channel (the digits' brightest)
+    img[:, 1, 8:24, 10:12] = 1.0
+    real = ink_mask(img)
+    assert real.shape == (2, 1, 32, 32) and real.sum() == 2 * 16 * 2
+    assert ink_mask(img * 0 - 0.6).sum() == 0  # 0.2 in [0, 1]: below the 0.25 threshold
+    f1, ratio = stroke_f1(real, real)
+    assert f1 == 1.0 and ratio == 1.0
+    assert stroke_f1(real.roll(1, -1), real)[0] == 1.0  # a 1 px miss is inside the tolerance
+    f1_2, ratio_2 = stroke_f1(real.roll(2, -1), real)  # 2 px: the bar's near column still overlaps, the far one not
+    assert 0 < f1_2 < 1 and ratio_2 == 1.0
+    assert f1_2 == pytest.approx(0.5)
+    assert stroke_f1(real.roll(8, -1), real)[0] == 0.0
+    assert stroke_f1(torch.zeros_like(real), real) == (0.0, 0.0)  # no predicted ink (a faded frame)
+    thick = real | real.roll(1, -1) | real.roll(-1, -1)  # blur: right place, twice the ink
+    f1_t, ratio_t = stroke_f1(thick, real)
+    assert f1_t == 1.0 and ratio_t == 2.0  # the tolerance forgives 1 px of spread; ink_ratio reports it
+
+
 def test_latent_generator_residual_identity_and_conditioning():
     from cocogoat.models.latent_gan import LatentGenerator, LatentGeneratorConfig
 

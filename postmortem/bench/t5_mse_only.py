@@ -27,6 +27,12 @@ energy of the single-sample prediction average-pooled at scales 1, 2, 4, 8 over 
 E5c options: --loss haar (cocogoat.losses.haar_crps: multiscale_crps's cell averages plus, at each scale, the
 three differences between half-size sub-cells, which see edges and orientation) and --samples M (rollouts per
 context for the distributional losses; default 2).
+--device cuda runs it on a GPU (notebooks/06_world_model_loss_ab.ipynb); the default, cpu, is the CPU runs' path.
+Stroke overlap (logged from 2027-01-01 ~07:45 UTC; no random draw, so the training stream is unchanged): at t1, t4 and
+the last horizon, the decoded prediction's ink (pixels whose brightest channel exceeds 0.25: every digit has one
+channel at full intensity) against the decoded real frame's, with 1 px of tolerance: precision = predicted ink within
+1 px of real ink, recall = real ink within 1 px of predicted ink, ink_f1 their harmonic mean (0 without predicted
+ink); ink_ratio = predicted / real ink pixels; copy_ink_f1 the same for the last context frame (copy baseline).
 --ckpt_every N saves a resume checkpoint (model, optimiser, random state, logged rows) next to --out every N steps;
 a run whose checkpoint exists continues from it, exactly as if uninterrupted (its other options must match).
 --stop_at S stops after the checkpoint at step S.
@@ -50,6 +56,7 @@ import t5_rehearsal as R  # noqa: E402
 import cocogoat.tasks.task5_world_gan as t5  # noqa: E402
 from cocogoat.data.video import ClipBank, LatentClipBank  # noqa: E402
 from cocogoat.losses import energy_score, haar_crps, multiscale_crps  # noqa: E402
+from cocogoat.metrics.video import ink_mask, stroke_f1  # noqa: E402
 from cocogoat.models.vae import load_vae  # noqa: E402
 from cocogoat.models.world import WorldModel  # noqa: E402
 from cocogoat.tasks.task4_hires import perturb  # noqa: E402
@@ -89,6 +96,7 @@ def main():
                          "ensemble-mean MSE, spread, energy score)")
     ap.add_argument("--ckpt_every", type=int, default=0,
                     help="save a resume checkpoint (<out>.resume.pt) every N steps and continue from it if it exists")
+    ap.add_argument("--device", default="cpu", help="cpu (the CPU benches) or cuda")
     ap.add_argument("--stop_at", type=int, default=0,
                     help="stop after the checkpoint at this step (needs --ckpt_every)")
     a = ap.parse_args()
@@ -101,7 +109,7 @@ def main():
     args = argparse.Namespace(out=a.run, frames=a.frames, hold=a.hold, gan_hours=2.5, batch=16, vae_hours=0.5)
     cfg = R.rehearsal_config(args)
     low, seg, _, _, emb, _ = R.make_data(a.mnist, a.train_clips, a.hold, a.frames)
-    dev = torch.device("cpu")
+    dev = torch.device(a.device)
     vae = load_vae(Path(a.run) / "vae" / "vae.pt", dev).requires_grad_(False).eval()
     lc, ls = vae.cfg.latent_channels, cfg.low_res // vae.cfg.downsample
     train = seg < a.train_clips
@@ -110,19 +118,19 @@ def main():
     T = cfg.ctx + cfg.roll
     H = a.horizon or cfg.roll
     cfg.wm.latent_channels, cfg.wm.latent_size, cfg.wm.max_frames = lc, ls, T - 1
-    G_wm = WorldModel(cfg.wm)
+    G_wm = WorldModel(cfg.wm).to(dev)
     if a.init_ckpt:
         ck = torch.load(a.init_ckpt, map_location="cpu", weights_only=False)
         G_wm.load_state_dict(ck[a.init_key] if a.init_key in ck else ck)  # a stage checkpoint or a --save file
-    emb_t = torch.from_numpy(emb)
+    emb_t = torch.from_numpy(emb).to(dev)
     held = range(a.train_clips, a.train_clips + a.hold)
     L = cfg.ctx + max(H, cfg.roll)
     hold_idx = np.concatenate([np.flatnonzero(seg == s)[:L] for s in held])
     with torch.no_grad():
-        x = ClipBank.to_float(torch.from_numpy(low[hold_idx]).permute(0, 3, 1, 2))
+        x = ClipBank.to_float(torch.from_numpy(low[hold_idx]).to(dev).permute(0, 3, 1, 2))
         zh = vae.encode_normalized(x).float().view(a.hold, L, lc, ls, ls)
         xh = x.view(a.hold, L, *x.shape[1:])
-    ch = F.normalize(emb_t[torch.tensor(list(held))], dim=-1)
+    ch = F.normalize(emb_t[torch.tensor(list(held), device=dev)], dim=-1)
     copy = [(zh[:, cfg.ctx - 1] - zh[:, cfg.ctx + k]).square().mean().item() for k in range(H)]
     fade_k = sorted({0, min(3, H - 1), H - 1})
     scales = [k for k in (1, 2, 4, 8) if ls % k == 0]
@@ -130,7 +138,7 @@ def main():
     def nz(b, t):  # None: the model draws per-token noise itself (the default; its random stream is unchanged)
         if a.noise_share == "token" or not G_wm.cfg.noise_dim:
             return None
-        return torch.randn(b, t, 1, G_wm.cfg.noise_dim).expand(-1, -1, G_wm.n_tokens, -1)
+        return torch.randn(b, t, 1, G_wm.cfg.noise_dim, device=dev).expand(-1, -1, G_wm.n_tokens, -1)
 
     def scale_energy(p, r):  # energy of the prediction over the real frames', after k x k average pooling
         out = []
@@ -142,17 +150,25 @@ def main():
     def bright(z):  # mean brightness in [0, 1] of the decoded frames
         return float(((vae.decode_normalized(z).float().clamp(-1, 1) + 1) / 2).mean())
 
+    def ink(z):  # stroke mask of the decoded frames (cocogoat.metrics.video.ink_mask)
+        return ink_mask(vae.decode_normalized(z))
+
+    def ink_f1(z, real):  # (F1, predicted / real ink pixels) against a real stroke mask, with 1 px of tolerance
+        return stroke_f1(ink(z), real, 1)
+
     with torch.no_grad():
         real_bright = {k: bright(zh[:, cfg.ctx + k]) for k in fade_k}
+        real_ink = {k: ink(zh[:, cfg.ctx + k]) for k in fade_k}
+        copy_ink = {f"t{k + 1}": round(ink_f1(zh[:, cfg.ctx - 1], real_ink[k])[0], 4) for k in fade_k}
     copy_ctx = (zh[:, :cfg.ctx - 1] - zh[:, 1:cfg.ctx]).square().mean().item()
     if a.train_eval:  # the same frames of training clips (no random draw)
         tr_idx = np.concatenate([np.flatnonzero(seg == s)[:L] for s in range(a.train_eval)])
         with torch.no_grad():
-            xt = ClipBank.to_float(torch.from_numpy(low[tr_idx]).permute(0, 3, 1, 2))
+            xt = ClipBank.to_float(torch.from_numpy(low[tr_idx]).to(dev).permute(0, 3, 1, 2))
             zt = torch.cat([vae.encode_normalized(xt[i:i + 480]).float() for i in range(0, len(xt), 480)])
             zt = zt.view(a.train_eval, L, lc, ls, ls)
             tr_bright = {k: bright(zt[:, cfg.ctx + k]) for k in fade_k}
-        ct = F.normalize(emb_t[torch.arange(a.train_eval)], dim=-1)
+        ct = F.normalize(emb_t[torch.arange(a.train_eval, device=dev)], dim=-1)
         tr_copy = [(zt[:, cfg.ctx - 1] - zt[:, cfg.ctx + k]).square().mean().item() for k in range(H)]
     opt = make_adam(G_wm.parameters(), cfg.lr[0], cfg.beta2[0], beta1=a.beta1)
     rows, t0, start = [], time.time(), 0
@@ -169,6 +185,8 @@ def main():
         opt.load_state_dict(ck["opt"])
         rows, start, t0 = ck["rows"], ck["step"], time.time() - ck["sec"]
         torch.set_rng_state(ck["rng"])  # after every setup draw: the stream continues where the saved run was
+        if dev.type == "cuda" and "cuda_rng" in ck:
+            torch.cuda.set_rng_state(ck["cuda_rng"], dev)
         print(f"resumed at step {start}", flush=True)
     for step in range(start, a.steps + 1):
         if step % 100 == 0 and not (start and step == start):  # a resumed step was evaluated before its checkpoint
@@ -179,6 +197,7 @@ def main():
                 if H != cfg.roll:  # past the trained positions: the sliding window of Task 5's evaluation
                     preds = t5.slide_rollout(G_wm, zh[:, :cfg.ctx], H, ch, noise=nz(a.hold, cfg.ctx + H - 1))
                 fade = {f"t{k + 1}": round(bright(preds[:, k]) / real_bright[k], 4) for k in fade_k}
+                inks = {f"t{k + 1}": ink_f1(preds[:, k], real_ink[k]) for k in fade_k}
                 if a.grid_every and step % a.grid_every == 0:
                     nr = min(4, a.hold)
                     pd = vae.decode_normalized(preds[:nr].flatten(0, 1)).float().clamp(-1, 1)
@@ -191,6 +210,7 @@ def main():
                     save_grid(torch.cat(rows_g), Path(a.out).parent
                               / f"{Path(a.out).stem}_rollout_{step:05d}.png", nrow=cfg.ctx + H)
                 rng = torch.get_rng_state()  # the optional evaluations below leave the training stream as it was
+                cuda_rng = torch.cuda.get_rng_state(dev) if dev.type == "cuda" else None
                 ens_r = {}
                 if a.ens > 1 and step % 500 == 0:
                     zk, ck = zh[:, :cfg.ctx].repeat(a.ens, 1, 1, 1, 1), ch.repeat(a.ens, 1)
@@ -210,6 +230,8 @@ def main():
                                             for k in range(H)], "train_copy": tr_copy,
                                "train_fade": {f"t{k + 1}": round(bright(pt[:, k]) / tr_bright[k], 4) for k in fade_k}}
                 torch.set_rng_state(rng)
+                if cuda_rng is not None:
+                    torch.cuda.set_rng_state(cuda_rng, dev)
             G_wm.train()
             r = {"step": step,
                  "hold_wm": [(preds[:, k].float() - zh[:, cfg.ctx + k]).square().mean().item()
@@ -218,7 +240,9 @@ def main():
                                  for k in range(H)],
                  "hold_scale_energy": [scale_energy(preds[:, k].float(), zh[:, cfg.ctx + k]) for k in range(H)],
                  "hold_copy": copy, "hold_ctx": (ctxp.float() - zh[:, 1:cfg.ctx]).square().mean().item(),
-                 "hold_copy_ctx": copy_ctx, "fade": fade, "sec": time.time() - t0}
+                 "hold_copy_ctx": copy_ctx, "fade": fade, "ink_f1": {k: round(v[0], 4) for k, v in inks.items()},
+                 "ink_ratio": {k: round(v[1], 4) for k, v in inks.items()}, "copy_ink_f1": copy_ink,
+                 "sec": time.time() - t0}
             if a.train_eval:
                 r.update(train_r)
             r.update(ens_r)
@@ -230,8 +254,9 @@ def main():
                 torch.save(G_wm.state_dict(), a.save)
             break
         if a.ckpt_every and step and step % a.ckpt_every == 0 and step != start:
+            extra = {"cuda_rng": torch.cuda.get_rng_state(dev)} if dev.type == "cuda" else {}
             torch.save({"step": step, "G_wm": G_wm.state_dict(), "opt": opt.state_dict(), "rng": torch.get_rng_state(),
-                        "rows": rows, "sec": time.time() - t0, "opts": same}, ck_path.with_suffix(".tmp"))
+                        "rows": rows, "sec": time.time() - t0, "opts": same, **extra}, ck_path.with_suffix(".tmp"))
             os.replace(ck_path.with_suffix(".tmp"), ck_path)  # never a half-written checkpoint
             if a.stop_at and step >= a.stop_at:
                 print(f"stopped after the checkpoint at step {step}", flush=True)

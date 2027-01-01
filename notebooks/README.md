@@ -11,6 +11,7 @@ Each notebook runs one task on Google Colab. Open it from this branch, pick the 
 | `03_task3_latent_gan.ipynb` | [03_task3_latent_gan.md](03_task3_latent_gan.md) | Latent GAN: `z -> G -> z' -> Decoder -> D` |
 | `04_task4_hires_1024.ipynb` | [04_task4_hires_1024.md](04_task4_hires_1024.md) | Prompt-conditional 1024x1024 GAN in ~10 h |
 | `05_task5_world_gan_1024.ipynb` | [05_task5_world_gan_1024.md](05_task5_world_gan_1024.md) | Latent world-GAN: images and videos at 1024 |
+| `06_world_model_loss_ab.ipynb` | [06_world_model_loss_ab.md](06_world_model_loss_ab.md) | Post-mortem A/B on a T4: the world model's loss, energy score vs MSE |
 
 Shared pieces in every task:
 - The R3GAN objective: relativistic pairing loss (RpGAN) + R1 + R2.

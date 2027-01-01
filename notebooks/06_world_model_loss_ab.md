@@ -1,0 +1,54 @@
+# Post-mortem A/B: the world model's loss, energy score vs MSE (T4 GPU)
+
+**Question.** Task 5's world model fades: trained with MSE, it predicts the average of the futures it cannot tell
+apart, and on the CPU bench its predicted digits dim to near black within 4 frames. An energy-score loss (a proper
+scoring rule for distributions; Gneiting & Raftery 2007) trains the model's noise to carry that uncertainty, so each
+sample stays sharp. On the CPU bench (6,000 steps, `postmortem/evidence.md`, "E5") the energy-score arm kept the
+latents' energy and scored a better energy score, but at t4 its digits were recognisable in only 1 or 2 of 4
+clips, and both arms were
+far from what the data allow: the bench's dynamics are deterministic, and true frames shifted by 2 px score a
+latent MSE of ~0.21 where the MSE model scores 0.56 at t4. The world model looks under-trained whichever loss.
+This notebook runs the same A/B on a GPU, at the CPU's schedule and 5x longer.
+
+**What runs.** `postmortem/bench/t5_mse_only.py --device cuda`: coloured Moving MNIST at 64 px (2 digits, constant
+speed, elastic bounces; 360 training clips, 40 held-out clips drawn with MNIST-test digits), the rehearsal VAE
+(8x8x16 latents; the CPU runs' file, or one trained here), and Task 5's world model at a small size (4.6 M
+parameters), 4 real context frames, 4 trained rollout positions, evaluated 8 frames ahead. Arms:
+
+| Arm | Loss | Samples per context |
+|---|---|---|
+| TW | MSE on the rollout and on the context's next-frame predictions | 1 |
+| ES | energy score on both (`cocogoat.losses.energy_score`) | 2 |
+
+Each arm runs 6,000 and 30,000 steps (batch 16; lr cosine 2e-4 to 5e-5 and beta2 0.9 to 0.99 over each run;
+Adam beta1 0). Every 100 steps it logs held-out latent MSE per horizon, decoded brightness against the real
+frames', and the stroke F1; every 500 steps a 4-sample ensemble (its mean's MSE, spread and energy score;
+the report corrects the mean's MSE for ensemble size).
+
+**Readings** (fixed 2027-01-01 ~07:55 UTC before any GPU run; `postmortem/CHECKPOINT.md`), from each finished
+run's final evaluation, ES against TW at the same schedule:
+- C1: ES's energy score is lower at every horizon;
+- C2: stroke F1 at t4, ES minus TW: >= +0.05 favours ES, <= -0.05 favours TW;
+- C3: ES's 4-sample mean, corrected for ensemble size, within 1.15x TW's latent MSE at t1 and t4;
+- C4 (each arm): decoded brightness >= 0.7 of real at t1, t4 and t8; C5 (each arm): training / held-out latent
+  MSE at t1 >= 0.8 (below: memorising);
+- verdict: ES better if C1 holds, C2 favours ES and C3 holds; TW better if C2 favours TW or C3 fails;
+  otherwise no clear winner. Longer training helps an arm if its 30,000-step latent MSE is <= 0.8x its 6,000-step
+  one at t1 and t4.
+
+**Stroke F1** (`cocogoat.metrics.video.stroke_f1`). Decoded pixels whose brightest channel exceeds 0.25 are ink
+(every digit is drawn with one channel at full intensity). Precision: predicted ink within 1 px of real ink;
+recall: real ink within 1 px of predicted ink; F1 is their harmonic mean (0 for a frame with no ink). Both sides
+are decoded, so the VAE's own blur does not count against the world model. References on the held-out clips:
+copying the last context frame scores 0.62 / 0.19 / 0.10 at t1 / t4 / t8; true frames shifted by 1 px 0.97, by
+2 px ~0.8.
+
+**Outputs** (`RUN_DIR`, default `MyDrive/Cocogoat/runs/wm_loss_ab/`): `<arm>_<steps>.json` (all evaluations),
+`<arm>_<steps>_rollout_<step>.png` (4 held-out clips: real, decoded real, decoded context + prediction),
+`<arm>_<steps>.pt` (final model), `report.md` with `curves_<steps>.png`, `rollouts_<steps>.png` and
+`t4_zoom_<steps>.png`. Made by `postmortem/bench/wm_ab_report.py`.
+
+**Time.** Cell 6 measures it with a 300-step smoke test per arm. Estimate before any GPU run (unverified): 50
+GFLOP per TW step and 100 per ES step; a model this small runs far below a T4's peak, so roughly 1-3 h for all four
+runs. GPU runs are not bit-identical to the CPU's (other random streams and kernels): at 6,000 steps with the same
+VAE file their numbers should be close to the CPU runs', which the report shows side by side.

@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~07:45 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~07:55 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -456,6 +456,32 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   18000 steps at a third of the pace: step-limited?). MSE costs ~1.3 s per step on 1 thread: ~1.1 h, ~2.2 h,
   ~6.5 h. LR5 needs a new bench option (--lr_mult) and a check that the default path is unchanged. Asked the user
   (~07:45) whether E6 goes ahead of E5c.
+  GPU A/B (user ~07:50: "I think ES was doing better than TW there... we'd need to do it in Colab, at least using
+  a Tesla T4 GPU"; asked for a notebook, supersedes the E6 question): notebooks/06_world_model_loss_ab.ipynb (+
+  .md). TW and ES at 6000 steps (the CPU schedule) and 30000 (5x longer), same bench with --device cuda, same VAE
+  file (sent to the user as wm_bench_vae.pt, md5 d5dfdbe52ed852b6f3b80f91fb28cd3d) or one trained on the GPU.
+  Bench changes: --device (default cpu: TW's options reproduce TW.json's rows at steps 0/100/200 exactly, every
+  key but sec, $S/e5r/compat_dev: COMPAT PASS), CUDA random state in resume checkpoints; stroke F1 logged
+  (ink_f1, ink_ratio, copy_ink_f1; cocogoat.metrics.video.stroke_f1, unit-tested; old keys unchanged with it, COMPAT PASS:
+  $S/e5r/compat_ink). Device audit ($S/e5r/audit): every tensor made without a device in a short CPU run is module
+  construction (moved to the device after), the CPU-only ResNet-18 features or the PNG writer; none in the loop.
+  READINGS FOR THE GPU A/B, fixed ~07:55 UTC before any GPU run (bench/wm_ab_report.py prints them), from each
+  finished run's final evaluation (40 held-out clips), ES against TW at the same schedule:
+    C1 ES's energy score lower at every horizon t1-t8;
+    C2 stroke F1 at t4 (ES - TW) >= +0.05 favours ES, <= -0.05 favours TW, otherwise a tie;
+    C3 ES's corrected mean (ens_mean_wm - ens_spread / 4) <= 1.15x TW's ens_mean_wm at t1 and t4;
+    C4 each arm: decoded brightness / real >= 0.7 at t1, t4, t8;  C5 each arm: train / held-out MSE t1 >= 0.8.
+    Verdict: ES better if C1, C2 favours ES and C3; TW better if C2 favours TW or C3 fails; else no clear winner.
+    Longer training helps an arm if its 30000-step single-sample MSE <= 0.8x its 6000-step one at t1 and t4.
+    With the CPU VAE file the report also shows the 6000-step GPU runs beside the CPU runs (a port check only).
+  References for stroke F1 on the held-out clips (bench/shift_ref.py, decoded frames vs decoded true frames):
+  copy last frame 0.62 / 0.19 / 0.10 at t1 / t4 / t8; true frames shifted 1 px 0.966-0.975, 2 px
+  0.79-0.83.
+  OOM at 07:47 (my error): with the four experiments running (~10 GiB) I started the stroke check, two device
+  audits and shift_ref together; the kernel killed F1 (3.3 GiB). dec/orch.sh restarted it from its step-2500
+  checkpoint at 07:49 (resume restores G, EMA, critics, optimisers, decoder and the random state; aug_p and lr are
+  schedule-based), so F1's result is unchanged but ~1 h later (step 4000 ~11:40). Rule from now: one extra
+  process at a time while the four experiments run.
 
 ## Decoder experiments (user back ~19:20 UTC; decoder = main image-quality bottleneck, user ~19:45)
 User's side conversation ("VAE crop explanation") asked: (1) what Task 3's critics see as real and whether they
@@ -569,7 +595,8 @@ restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced a
 ## Next steps
 1. When results land, fill the "running" items in postmortem.md: E5b (MS ~08:55, MSG ~09:20, ESG ~11:00:
    $S/e5/readings.py e5b ES=1 MS=n ...; Task 5 root cause 10), E5c (HA, MS4 after them), E3 (F2 done,
-   inconclusive; F1 ~10:45, then F3 ~21:00; Task 3 root cause 2 (g)). (Done: pan proxy, L_hold vs L_def, L_lat,
+   inconclusive; F1 ~11:40 after the OOM restart, then F3 ~22:00; Task 3 root cause 2 (g)). GPU A/B: the user
+   runs notebook 06; read its report against the readings fixed above (C1-C5). (Done: pan proxy, L_hold vs L_def, L_lat,
    V_crop32, seams A/B, Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res, E1, E2, the cap A/B, E4,
    E5: fails, evidence.md "E5".)
 2. Optional benches (CPU-cheap first): SR with a 1x1 conv before the last pixel shuffle (sr_bench; -24% SR
