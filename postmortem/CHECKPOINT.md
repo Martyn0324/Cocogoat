@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~03:25 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~03:18 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -405,7 +405,7 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   $S/e5b/post_<arm>.json). The killed runs' outputs are in $S/e5/killed/: the restarted runs must reproduce their
   rows exactly (TW to step 2300, ES to 1700), which checks that saving checkpoints leaves the run unchanged.
   ETAs: F2 ~04:45, TW ~05:35, ES ~07:25, MS ~09:00, MSG ~09:50, ESG ~11:40, F1 ~12:30 (UTC).
-  E5c, readings fixed 2027-01-01 ~03:25 UTC (the commit that adds this text), before any E5c run. Seen so far:
+  E5c, readings fixed 2027-01-01 ~03:18 UTC (the commit that adds this text), before any E5c run. Seen so far:
   only in-run lines of the killed ES (to step 1700: latent energy 0.97-1.05, ensemble spread 0.25 at t1 and 0.80
   at t8, decoded brightness 0.22-0.62) and TW (to 2300: energy 0.22-0.72, brightness 0.02-0.32); no E5b output.
   Why: the toys suggest two more levers (evidence.md): score local differences too (Haar CRPS:
