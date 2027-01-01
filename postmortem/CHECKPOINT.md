@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~18:57 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~19:01 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -769,6 +769,12 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   logged FD ratios to F2 at every evaluation (is the gap closing by step 4000?).
   Prediction: S1 no clear change for both decoders (the generators' own error dominates: FD ~1300 against the
   decoder's 209); S2 improved for both; S3: F1's excess mostly on the generator side.
+  RUN PLAN (~19:01 UTC): $S/dec/decswap/decswap.py (dry run at N = 250 to check the code: not a reading; it
+  pointed to D_F1 worse on generated latents, 1.14-1.16x, and better at reconstructions, 0.75x, against my
+  prediction). $S/dec/decswap/chain.sh: now, N = 2000 for the finished runs (L_hold, F2, F1; D0, D_F1) ->
+  part1.txt (deterministic: the same numbers as in the full run); when F3's final.pt exists and its process has
+  exited: f3_read.py -> f3_read.txt, then the full swap -> full.txt, decswap.json. Watcher $S/e6/wait11.sh (wait10
+  + the chain's events).
 - NOTEBOOK 06: HA ARM AND RUN ALL (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
   gives readable results from "Run all"). Done ~17:33 UTC, not yet run on a GPU:
   - ARMS = TW, ES, HA ('--loss haar', the CPU run's options); MS stays optional. READINGS FOR HA, fixed ~17:18 UTC
