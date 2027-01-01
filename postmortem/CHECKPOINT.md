@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~03:15 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~03:25 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -405,6 +405,23 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   $S/e5b/post_<arm>.json). The killed runs' outputs are in $S/e5/killed/: the restarted runs must reproduce their
   rows exactly (TW to step 2300, ES to 1700), which checks that saving checkpoints leaves the run unchanged.
   ETAs: F2 ~04:45, TW ~05:35, ES ~07:25, MS ~09:00, MSG ~09:50, ESG ~11:40, F1 ~12:30 (UTC).
+  E5c, readings fixed 2027-01-01 ~03:25 UTC (the commit that adds this text), before any E5c run. Seen so far:
+  only in-run lines of the killed ES (to step 1700: latent energy 0.97-1.05, ensemble spread 0.25 at t1 and 0.80
+  at t8, decoded brightness 0.22-0.62) and TW (to 2300: energy 0.22-0.72, brightness 0.02-0.32); no E5b output.
+  Why: the toys suggest two more levers (evidence.md): score local differences too (Haar CRPS:
+  cocogoat.losses.haar_crps, test test_haar_crps_sees_orientation_that_multiscale_crps_cannot, exact expected
+  values; 3 mutations caught) and more samples per context. Bench options --loss haar and --samples M (default
+  2; the default path must reproduce the bench before the change: e5r/compat_check.sh runs when F2 ends, and
+  e5r/HOLD keeps new arms from starting until it passes).
+  Arms (same data, seed and evaluations as E5b; --save, --ckpt_every 500): HA (--loss haar, 6000 steps, pace
+  1.667e-4) and MS4 (--loss mscrps --samples 4, 3000 steps at pace 3.333e-4: the whole schedule with about MS's
+  compute). e5r/orch.sh starts them after ESG (~09:00 on).
+  Readings at each arm's last step: R1-R4 and R1b as E5 (TW at 6000 the reference); R5 and D5 post hoc (as
+  E5b). Haar (HA vs MS): improves structure if D5(HA) < 0.75 D5(MS) and HA's R4 count is not lower; worsens if
+  D5(HA) > 1.33 D5(MS); otherwise no clear effect. Samples (MS4 vs MS, equal compute): the same rule with MS4.
+  $S/e5/readings.py e5c applies them (R4 counts as ARM=n arguments). Predictions: HA vs MS no clear effect (the
+  toys' ranges overlap: blob cosine 0.74-0.80 vs 0.65-0.79); MS4 vs MS uncertain (the toys' gain from 8 samples
+  was at equal steps, not equal compute).
 
 ## Decoder experiments (user back ~19:20 UTC; decoder = main image-quality bottleneck, user ~19:45)
 User's side conversation ("VAE crop explanation") asked: (1) what Task 3's critics see as real and whether they

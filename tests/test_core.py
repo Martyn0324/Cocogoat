@@ -6,7 +6,7 @@ import torch
 
 from cocogoat.data import diff_augment
 from cocogoat.data.labels import spherical_kmeans
-from cocogoat.losses import energy_score, gradient_penalty, multiscale_crps, rpgan_d_loss, rpgan_g_loss
+from cocogoat.losses import energy_score, gradient_penalty, haar_crps, multiscale_crps, rpgan_d_loss, rpgan_g_loss
 from cocogoat.metrics.fid import frechet_distance, gaussian_stats, kid, precision_recall
 from cocogoat.models.gan2d import Discriminator, DiscriminatorConfig, Generator, GeneratorConfig
 from cocogoat.nn import InvertedBottleneck, MinibatchStd, SelfAttention2d
@@ -416,4 +416,31 @@ def test_multiscale_crps_sees_dependence_that_per_element_crps_cannot():
     assert multi[1] / multi[0] - 1 > 0.05, multi
     # scale 1 alone is the per-element energy score (CRPS)
     assert abs(per_element[0] - energy_score(true.unsqueeze(-1), y.unsqueeze(-1), event_dims=1).item()) < 1e-5
+
+
+def test_haar_crps_sees_orientation_that_multiscale_crps_cannot():
+    """Targets: a left-right sign pattern [[1, -1], [1, -1]] times a random sign. Candidate: the top-bottom pattern
+    [[1, 1], [-1, -1]] times a random sign. Every element is +-1 with probability 1/2 and every 2x2 average is 0 in
+    both, so multiscale_crps scores them alike; the half-cell differences (left - right: +-2 vs 0, top - bottom:
+    0 vs +-2) separate them. All 8 sign combinations of (sample 1, sample 2, target) enumerated, so the scores are
+    the exact expectations: per-element 0.5, averages 0, left-right 1 vs 2, top-bottom 0 vs 1, diagonal 0, i.e.
+    multi-scale CRPS 0.25 for both, Haar CRPS 0.3 for the truth and 0.7 for the candidate."""
+    lr = torch.tensor([[1.0, -1.0], [1.0, -1.0]])
+    sg = torch.tensor([[a, b, c] for a in (-1.0, 1.0) for b in (-1.0, 1.0) for c in (-1.0, 1.0)])[..., None, None, None]
+    y = sg[:, 2] * lr
+    true, other = (torch.stack([sg[:, 0] * p, sg[:, 1] * p]) for p in (lr, lr.T.contiguous()))
+    ms = [multiscale_crps(x, y, scales=(1, 2)).item() for x in (true, other)]
+    hc = [haar_crps(x, y, scales=(1, 2)).item() for x in (true, other)]
+    assert abs(ms[0] - 0.25) < 1e-4 and abs(ms[1] - 0.25) < 1e-4, ms
+    assert abs(hc[0] - 0.3) < 1e-4 and abs(hc[1] - 0.7) < 1e-4, hc
+    # the same patterns one scale up (each element a constant 2x2 cell of a 4x4 frame): terms per-element 0.5,
+    # scale-2 averages 0.5, scale-2 differences 0, scale-4 averages 0, scale-4 differences (1, 0, 0) vs (2, 1, 0)
+    up = torch.ones(2, 2)
+    y4, true4, other4 = (torch.kron(t.reshape(-1, 2, 2), up).reshape(*t.shape[:-2], 4, 4) for t in (y, true, other))
+    hc4 = [haar_crps(x, y4, scales=(1, 2, 4)).item() for x in (true4, other4)]
+    assert abs(hc4[0] - 2 / 9) < 1e-4 and abs(hc4[1] - 4 / 9) < 1e-4, hc4
+    # without detail terms (scale 1 only) it is the per-element CRPS, as multiscale_crps
+    assert torch.equal(haar_crps(true, y, scales=(1,)), multiscale_crps(true, y, scales=(1,)))
+    with pytest.raises(ValueError):
+        haar_crps(true, y, scales=(1, 4))
 

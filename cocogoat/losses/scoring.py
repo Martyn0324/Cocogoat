@@ -68,3 +68,39 @@ def multiscale_crps(samples: torch.Tensor, target: torch.Tensor, scales=(1, 2, 4
         xp, yp = (F.avg_pool2d(x, k), F.avg_pool2d(y, k)) if k > 1 else (x, y)
         total = total + energy_score(xp.reshape(m, -1, 1), yp.reshape(-1, 1), event_dims=1, alpha=alpha)
     return total / len(scales)
+
+
+def haar_crps(samples: torch.Tensor, target: torch.Tensor, scales=(1, 2, 4, 8), alpha: float = 1.0) -> torch.Tensor:
+    """Per-element CRPS of 2-D Haar coefficients, averaged over terms: at each scale k the k x k cell averages (as
+    multiscale_crps) and, for k > 1, the three differences between the half-size sub-cells of each cell (left half
+    minus right half, top minus bottom, main diagonal minus anti-diagonal, each a difference of sub-cell means).
+
+    samples: (m, *batch, C, H, W); target: (*batch, C, H, W); H and W divisible by every scale. Why these
+    directions: the energy score equals sqrt(pi) Gamma((d+1)/2) / Gamma(d/2) times the mean CRPS of 1-D
+    projections onto uniformly random directions (the energy distance as an average of projected 1-D distances,
+    Baringhaus & Franz 2004), and in high dimension almost every such projection is nearly Gaussian (Diaconis &
+    Freedman, Ann. Statist. 12(3), 1984), so the whole-frame score sees little beyond means and covariances
+    (postmortem/evidence.md, "Why the whole-vector score misses structure"). Local averages and local differences
+    are directions along which images are far from Gaussian; the differences see edges and orientation, which cell
+    averages cannot. Cost linear in the frame size, like multiscale_crps.
+    """
+    m = samples.shape[0]
+    c, h, w = target.shape[-3:]
+    if any(h % k or w % k for k in scales):
+        raise ValueError(f"frame size {h}x{w} is not divisible by every scale in {scales}")
+    x, y = samples.reshape(-1, c, h, w), target.reshape(-1, c, h, w)
+
+    def crps(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+        return energy_score(a.reshape(m, -1, 1), b.reshape(-1, 1), event_dims=1, alpha=alpha)
+
+    def details(v: torch.Tensor):  # v: sub-cell means; each 2 x 2 block of v is one cell's four sub-cells
+        tl, tr, bl, br = v[..., 0::2, 0::2], v[..., 0::2, 1::2], v[..., 1::2, 0::2], v[..., 1::2, 1::2]
+        return (tl + bl - tr - br) / 2, (tl + tr - bl - br) / 2, (tl + br - tr - bl) / 2
+
+    terms = []
+    for k in scales:
+        terms.append(crps(*((F.avg_pool2d(x, k), F.avg_pool2d(y, k)) if k > 1 else (x, y))))
+        if k > 1:
+            xs, ys = (F.avg_pool2d(x, k // 2), F.avg_pool2d(y, k // 2)) if k > 2 else (x, y)
+            terms += [crps(a, b) for a, b in zip(details(xs), details(ys))]
+    return sum(terms) / len(terms)

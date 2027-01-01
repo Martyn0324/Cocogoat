@@ -6,4 +6,4 @@ from .gan import (  # noqa: F401
     rpgan_d_loss,
     rpgan_g_loss,
 )
-from .scoring import energy_score, multiscale_crps  # noqa: F401
+from .scoring import energy_score, haar_crps, multiscale_crps  # noqa: F401
