@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~01:20 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~01:55 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -349,6 +349,37 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   FGN-like) and ESG (energy score with shared noise), same schedule as ES, as slots free (TW ~04:40, F1/F2
   ~05:30). Their bench options are added only after ES and TW have started (~02:16): orch.sh launches the
   bench file as it is on disk.
+  E4 RESULT (both arms done; TW started 01:54:12, so M0 and M9 ended at 01:34 and 01:54): H-opt REFUTED (M9/M0 at
+  t4 = 0.993 / 0.997 / 1.005 at 2000 / 4000 / 6000; fade_t4 rule met). H-len: M0 t4 falls 2.4% from 4000 to 6000
+  (between "still learning" and "plateau": slow). Both fade (fade_t8 0.03 / 0.05) while both beat the shrunken
+  copy at every horizon (0.56-0.80x). Post hoc, the A/B's models (--steps 0, 40 held-out and 40 training clips,
+  4 samples each): ctrl train/held-out t1 1.09, latent energy 0.93-1.09, ensemble spread <= 0.06; cap 1.08,
+  energy 0.90 (t1) -> 0.53 (t8), spread <= 0.07. Neither memorises; both nearly ignore their noise input.
+  E5b, readings fixed 2027-01-01 ~01:55 UTC (the commit that adds this text), before any E5b run and before any
+  E5 result was read: of ES's log only its step-0 line (the untrained model) had been seen. Why: the toys show the
+  whole-frame energy score losing its sensitivity to structure at E5's frame size. Candidates: multi-scale CRPS
+  (multiscale_crps, scales 1, 2, 4, 8 on the 8x8 latents) and one noise vector per frame shared by all tokens.
+  Arms (same data, seed and schedule as ES: --steps 6000 --pace 1.667e-4 --horizon 8 --grid_every 1000 --beta1 0
+  --ens 4 --train_eval 40 --save): MS (--loss mscrps), MSG (--loss mscrps --noise_share frame), ESG (--loss energy
+  --noise_share frame). $S/e5b/orch.sh starts them as slots free: TW (~04:30), F2 (~05:05), ES (~05:40); ~4 h
+  each. F1 is slower than planned: 500 steps per ~92 min, so it ends ~11:45 (F2 ~05:05).
+  New metric hold_scale_energy (no random draw): per horizon, E[pool_k(pred)^2] / E[pool_k(real)^2] for
+  k = 1, 2, 4, 8 (k = 1 is hold_energy). D5 = max over k of |ln(ratio)| at t4 (0 = right energy at every scale).
+  At 6000 all four arms (ES, MS, ESG, MSG) are scored the same way: a post-hoc evaluation of their --save files
+  (--steps 0 --init_ckpt, with the arm's --noise_share, same clips); in-run values track 2000 and 4000.
+  Readings at 6000, per arm: R1-R4 and R1b exactly as E5 (TW the MSE reference); R5 structure: hold_scale_energy
+  at t4 within 0.67-1.5 at all four scales. Verdict per arm as E5's; R5 reported beside it.
+  Factor effects (D5): the loss (multi-scale CRPS) improves structure if D5(MS) < 0.75 D5(ES) and D5(MSG) <
+  0.75 D5(ESG), with R4 counts (clips with strokes) not lower; worsens if both > 1.33x; otherwise no clear
+  effect. The noise (shared) likewise with ESG vs ES and MSG vs MS.
+  E5 addition (same time; E5's readings and verdict rule unchanged): R5 and D5 for ES and TW, post hoc at 6000,
+  reported beside.
+  Predictions: ES fails R5 (too little energy at coarse scales relative to scale 1: unstructured); D5(MS) <
+  D5(ES); the noise effect uncertain (100-step smoke run of MSG, 40 clips, not evidence: frame-mean energy 2-3.5x
+  real at scale 8, i.e. whole-frame shifts).
+  Bench check: with default options the new bench reproduces det_c (40 clips, 100 steps, --ens 4 --train_eval 4)
+  on every logged value; smoke runs of --loss mscrps --noise_share frame, --loss energy --noise_share frame and
+  --init_ckpt of a --save file ran.
 
 ## Decoder experiments (user back ~19:20 UTC; decoder = main image-quality bottleneck, user ~19:45)
 User's side conversation ("VAE crop explanation") asked: (1) what Task 3's critics see as real and whether they
