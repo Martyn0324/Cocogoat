@@ -66,6 +66,15 @@ The raw numbers behind it are in `evidence.md`, and the CPU benches that produce
    curves in `worldgan/metrics.jsonl` against the new baselines: it has learned motion only where
    `wm_latent_mse` is below `shrunk_copy_latent_mse` with `wm_latent_energy` near 1 (energy near 0 = fading to
    the mean). Keep `wm_adv_cap` off (tested, not adopted).
+   New option for the world model's anchor: `OVERRIDE = '{"wm_score": "mscrps"}'` replaces the rollout MSE with
+   the multi-scale CRPS of 2 rollouts per context (Task 5 root cause 10: on the CPU bench, without critics, the
+   MSE world model faded and this one did not; with the critics it is untested). The generator step then runs
+   the world model on twice the contexts (about twice its memory and time in that step): if memory runs out,
+   add `"batch": 16`. To compare it with the MSE anchor at the same budget, run it as a second arm in a new
+   folder into which you first copy `vae/` and `sr/` from the finished first run: those stages are then skipped
+   (their `DONE` markers, same budgets), the data stage repeats, and `worldgan/` and `eval/` are the new arm's.
+   Compare the two `eval/` folders and the world models' curves in `worldgan/metrics.jsonl`
+   (`wm_latent_energy` near 1 and `wm_latent_mse` below `shrunk_copy_latent_mse`).
    For steps 2 and 3: a VAE stage that you already started in the new folder with the old code no longer fits the
    new decoder, nor the crop-size critic. It is archived (`vae/ckpt/incompatible_*.pt`) and the stage
    starts over; it no longer crashes. To continue it with the old settings instead, pass this override:
@@ -545,8 +554,11 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
      better: a stroke F1 measured afterwards (not one of the fixed readings) shows that it draws as much ink as
      the real frames, yet at t+4 lands on the real strokes no more often than the energy score's fainter strokes
      or than repeating the last context frame (0.21 / 0.21 / 0.19). It shows what the model has not learned as
-     plausible strokes, where MSE averages it into fading and the energy score into dots. *Next*: an opt-in
-     option for the world-GAN stage to use this score as its anchor in place of the rollout MSE (in progress).
+     plausible strokes, where MSE averages it into fading and the energy score into dots. *Fix (opt-in)*:
+     `Task5Config.wm_score = "mscrps"` makes this score the world-GAN stage's anchor in place of the rollout
+     MSE (`wm_samples` = 2 rollouts per context; the critics see the first; pooling by every power of two up to
+     the 32x32 latent grid, an untested generalisation of the bench's 1-8 on 8x8). The default stays the MSE,
+     bit for bit (checked against the previous code). Untested with the critics (run plan, step 3).
    - *Under test* (E5b and E5c, same bench, criteria fixed before the runs): one noise vector per frame shared
      by all tokens, Haar CRPS (`haar_crps`) and 4 samples per context. Other suspect, *not tested*: the motion
      is small for the latent grid (2-4 px per frame, a quarter to half of an 8 px latent cell).

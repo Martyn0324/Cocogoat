@@ -40,6 +40,7 @@ import torch.nn.functional as F
 
 from cocogoat.data.inter4k import decode_clips, download_clips, make_fake_clips
 from cocogoat.data.video import ClipBank, LatentClipBank
+from cocogoat.losses import energy_score, haar_crps, multiscale_crps
 from cocogoat.metrics.fid import frechet_distance, gaussian_stats, kid, precision_recall
 from cocogoat.metrics.video import psnr
 from cocogoat.models.gan2d import Discriminator, DiscriminatorConfig
@@ -166,12 +167,23 @@ class Task5Config:
     gamma_T: tuple = (1.0, 0.1)
     mse_weight: tuple = (1.0, 0.05)        # world-model regression anchor, decays as critics take over
     # > 0: the critics' gradient on the world model's predicted frames (D_lat's and D_T's terms) is scaled down,
-    # when larger, to wm_adv_cap x the norm of the MSE anchor's gradient on the same frames, as weighted
-    # (mse_weight x rollout MSE), so the critics never outweigh the anchor by more than wm_adv_cap, however far
-    # mse_weight has decayed. 0 = off. In a CPU rehearsal (postmortem/bench/t5_rehearsal.py) the critics'
+    # when larger, to wm_adv_cap x the norm of the anchor's gradient on the same frames, as weighted
+    # (mse_weight x rollout MSE, or x wm_score's rollout term), so the critics never outweigh the anchor by more
+    # than wm_adv_cap, however far mse_weight has decayed. 0 = off. In a CPU rehearsal (postmortem/bench/t5_rehearsal.py) the critics'
     # gradient was ~3x the MSE's and the temporal critic's pointed against it (cosine -0.38): the world model
     # never left "copy the last frame".
     wm_adv_cap: float = 0.0
+    # The world model's anchor (weight mse_weight) on its rollout and on its context predictions. "mse" (the
+    # default): the MSE of one rollout per context. Otherwise a proper scoring rule over wm_samples rollouts per
+    # context (same perturbed inputs, other model noise), which the distribution of futures minimises instead of
+    # their mean: "mscrps" (cocogoat.losses.multiscale_crps: the CRPS of every latent value after average pooling
+    # by every power of two up to the latent grid), "energy" (energy score of whole latent frames) or "haar" (Haar
+    # CRPS). On the CPU bench (postmortem/evidence.md, "E5" and "E5b"; 8x8 latents, no critics) the MSE anchor
+    # faded the decoded rollout (3% of the real frames' brightness at t+8), "energy" less (35%) and "mscrps" not
+    # (72%). The critics see the first sample. The generator step rolls out wm_samples x batch contexts (about
+    # wm_samples x the world model's memory and time in that step). Untested with the critics.
+    wm_score: str = "mse"
+    wm_samples: int = 2
     ot_weight: tuple = (0.1, 0.01)
     ctx_noise: float = 0.05
     ema_kimg: tuple = (10.0, 200.0)
@@ -344,6 +356,26 @@ def context_mse(extra: dict) -> torch.Tensor:
     return (extra["ctx_preds"] - extra["ctx_target"]).square().mean()
 
 
+WM_SCORES = ("mse", "energy", "mscrps", "haar")
+
+
+def score_scales(size: int) -> tuple[int, ...]:
+    """Pooling sizes for wm_score: every power of two that divides the latent grid's size, up to the whole grid
+    (8 -> 1, 2, 4, 8, as on the CPU bench; 32 -> 1, ..., 32)."""
+    return tuple(2 ** i for i in range(size.bit_length()) if size % 2 ** i == 0)
+
+
+def score_anchor(kind: str, samples: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """wm_score's anchor on one set of predictions: samples (m, B, T, C, h, w) from m rollouts of the same
+    contexts, target (B, T, C, h, w). 0 when T = 0 (a one-frame context has no teacher-forced predictions)."""
+    if target.shape[1] == 0:
+        return samples.new_zeros(())
+    if kind == "energy":
+        return energy_score(samples, target, 3)
+    scales = score_scales(math.gcd(target.shape[-2], target.shape[-1]))
+    return (multiscale_crps if kind == "mscrps" else haar_crps)(samples, target, scales)
+
+
 class GradScale(torch.autograd.Function):
     """Identity in the forward pass; the backward pass multiplies the gradient by holder["s"], read at backward
     time, so the scale can be set after the loss is built (cap_adversarial_scale)."""
@@ -431,6 +463,10 @@ class WindowCritic(LatentCritic):
 
 
 def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_dir: Path) -> Path:
+    if cfg.wm_score not in WM_SCORES:
+        raise ValueError(f"wm_score must be one of {WM_SCORES}, not {cfg.wm_score!r}")
+    if cfg.wm_score != "mse" and cfg.wm_samples < 2:
+        raise ValueError("a scoring-rule anchor (wm_score) needs wm_samples >= 2 rollouts per context")
     rd = RunDir(run_dir, config=cfg)
     out_path = run_dir / "world_gan.pt"
     with rd.capture_errors():
@@ -553,12 +589,22 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             ctx_z = z[:, :cfg.ctx] + cfg.ctx_noise * torch.randn_like(z[:, :cfg.ctx])
             ctxm = torch.enable_grad() if with_grad else torch.no_grad()
             noise = torch.randn(cfg.batch, lc, ls, ls, device=device)
+            m = cfg.wm_samples if with_grad and cfg.wm_score != "mse" else 1  # the critics' step needs one
+            samples = ctx_samples = None
             with ctxm, autocast(device, cfg.amp):
                 zi = g_img(noise, torch.randn(cfg.batch, cfg.G_img.z_global_dim, device=device), c).float()
                 # Videos start from ONE frame (generate()), so the outputs at positions 0..ctx-2 make the first
                 # predictions of every generated video; the rollout alone never supervises them. The context
-                # pass computes them anyway: they get the MSE anchor below (teacher-forced, as in Task 2).
-                preds, seq, ctx_preds = rollout(g_wm, ctx_z, cfg.roll, c, return_context=True)
+                # pass computes them anyway: they get the anchor below (teacher-forced, as in Task 2).
+                if m == 1:
+                    preds, seq, ctx_preds = rollout(g_wm, ctx_z, cfg.roll, c, return_context=True)
+                else:  # wm_score: m rollouts of each context, same (perturbed) inputs, other model noise
+                    out, _, ctx_out = rollout(g_wm, ctx_z.repeat(m, 1, 1, 1, 1), cfg.roll, c.repeat(m, 1),
+                                              return_context=True)
+                    parts = out.unflatten(0, (m, cfg.batch)).unbind(0)
+                    preds, samples = parts[0], torch.stack(parts)  # preds (the critics') stays in the score's graph
+                    ctx_samples = ctx_out.unflatten(0, (m, cfg.batch))
+                    ctx_preds = ctx_samples[0]
                 xi = decode(zi).float()
             real_seq = torch.cat([z[:, :cfg.ctx], z[:, cfg.ctx:]], dim=1)
             j = torch.randint(T, (cfg.batch,), device=device)
@@ -574,7 +620,7 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             fake = {"lat": torch.cat([zi, pred_frames]), "img": xi, "win": windows(fake_seq)}
             cond = {"lat": torch.cat([c, c]), "img": c, "T": c.repeat_interleave(cfg.roll, 0)}
             extra = {"preds": preds, "target": z[:, cfg.ctx:], "ctx_preds": ctx_preds, "ctx_target": z[:, 1:cfg.ctx],
-                     "zi": zi, "noise": noise, "preds_adv": preds_adv}
+                     "zi": zi, "noise": noise, "preds_adv": preds_adv, "samples": samples, "ctx_samples": ctx_samples}
             return real, fake, cond, extra
 
         H = cfg.eval_horizon
@@ -699,10 +745,15 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             mse = (extra["preds"] - extra["target"]).square().mean()
             mse_ctx = context_mse(extra)
             ot = (extra["zi"] - extra["noise"]).square().mean()
+            if cfg.wm_score == "mse":
+                anchor, anchor_ctx = mse, mse_ctx
+            else:
+                anchor = score_anchor(cfg.wm_score, extra["samples"], extra["target"])
+                anchor_ctx = score_anchor(cfg.wm_score, extra["ctx_samples"], extra["ctx_target"])
             if cfg.wm_adv_cap > 0:  # reference: the anchor's gradient as weighted in the loss below
-                cap_adversarial_scale(adv, extra["preds_adv"], mse_w * mse, extra["preds"], cfg.wm_adv_cap,
+                cap_adversarial_scale(adv, extra["preds_adv"], mse_w * anchor, extra["preds"], cfg.wm_adv_cap,
                                       adv_scale)
-            loss = adv + mse_w * (mse + mse_ctx) + ot_w * ot
+            loss = adv + mse_w * (anchor + anchor_ctx) + ot_w * ot
             opt_G.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(list(G_img.parameters()) + list(G_wm.parameters()), 10.0)
@@ -719,6 +770,8 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                          "wm_mse_ctx": float(mse_ctx.detach()), "mse_w": mse_w,
                          "ot": float(ot), "ot_w": ot_w, "lr": lr, "wm_adv_scale": adv_scale["s"],
                          "it_per_s": n_log / max(dt, 1e-9)}
+                if cfg.wm_score != "mse":
+                    stats["wm_score"] = float((anchor + anchor_ctx).detach())
                 bad = bad + 1 if not all(math.isfinite(v) for v in stats.values()) else 0
                 if bad >= 3:
                     raise FloatingPointError("world-GAN diverged (non-finite losses); resume from last checkpoint")

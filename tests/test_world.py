@@ -1346,6 +1346,79 @@ def test_task5_world_gan_applies_the_adversarial_cap(tmp_path, monkeypatch):
         assert torch.allclose(a, b, rtol=1e-4, atol=1e-9), "a critic's gradient reaches the world model unscaled"
 
 
+def test_task5_score_anchor_scores_several_rollouts_per_context(tmp_path, monkeypatch):
+    """wm_score (postmortem E5b: with an MSE anchor the world model fades; a proper scoring rule over several
+    rollouts per context did not, on the CPU bench). The default anchor stays the MSE and calls no scoring rule.
+    With "mscrps" the generator step rolls out wm_samples copies of each context (same inputs, other model noise)
+    and the anchor is the multi-scale CRPS of the rollout plus that of the context's predictions, over every power
+    of two up to the latent grid; the logged wm_score is that anchor, and wm_adv_cap's reference is the rollout
+    term as weighted in the loss. Bad values are refused."""
+    import dataclasses
+    import json
+
+    import pytest
+
+    import cocogoat.tasks.task5_world_gan as t5
+    from cocogoat.losses import multiscale_crps
+    from cocogoat.models.vae import VAE
+
+    assert (t5.Task5Config().wm_score, t5.Task5Config().wm_samples) == ("mse", 2)
+    torch.manual_seed(0)
+    cfg0 = t5.smoke_config(t5.Task5Config())
+    vae_path = tmp_path / "vae.pt"
+    torch.save({"vae": VAE(cfg0.vae_stage.vae).state_dict(), "vae_config": dataclasses.asdict(cfg0.vae_stage.vae)},
+               vae_path)
+    rng = np.random.default_rng(0)
+    low = rng.integers(0, 256, (6 * 12, 64, 64, 3), dtype=np.uint8)
+    seg = np.repeat(np.arange(6), 12)
+    emb = rng.normal(size=(6, 768)).astype(np.float32)
+    cpu = torch.device("cpu")
+
+    def run(name, steps, **kw):
+        cfg = t5.smoke_config(t5.Task5Config())
+        cfg.max_steps, cfg.gan_hours = steps, 100.0
+        for k, v in kw.items():
+            setattr(cfg, k, v)
+        torch.manual_seed(0)
+        t5.train_worldgan(cfg, vae_path, low, seg, emb, cpu, tmp_path / name)
+        return cfg, [r for r in map(json.loads, open(tmp_path / name / "metrics.jsonl")) if r.get("kind") == "train"]
+
+    def refuse(*a, **k):
+        raise AssertionError("the MSE anchor must not call a scoring rule")
+
+    for f in ("multiscale_crps", "energy_score", "haar_crps"):
+        monkeypatch.setattr(t5, f, refuse)
+    _, rows = run("mse", 1)
+    assert "wm_score" not in rows[0]
+    calls, refs, cap_fn = [], [], t5.cap_adversarial_scale
+
+    def recording(samples, target, scales=(1, 2, 4, 8), alpha=1.0):
+        out = multiscale_crps(samples, target, scales, alpha)
+        calls.append((tuple(samples.shape), tuple(target.shape), tuple(scales), float(out)))
+        return out
+
+    def recording_cap(adv, preds_adv, mse, preds, cap, holder):
+        refs.append(float(mse))
+        return cap_fn(adv, preds_adv, mse, preds, cap, holder)
+
+    monkeypatch.setattr(t5, "multiscale_crps", recording)
+    monkeypatch.setattr(t5, "cap_adversarial_scale", recording_cap)
+    cfg, rows = run("ms", 2, wm_score="mscrps", wm_adv_cap=1.0)
+    b, roll, ctx, lc, ls = cfg.batch, cfg.roll, cfg.ctx, cfg.wm.latent_channels, cfg.wm.latent_size
+    scales = tuple(2 ** i for i in range(ls.bit_length()) if ls % 2 ** i == 0)
+    assert scales[-1] == ls and len(rows) == 2 and len(calls) == 4  # generator steps only: rollout, then context
+    for step in range(2):
+        (s1, t1, k1, v1), (s2, t2, k2, v2) = calls[2 * step], calls[2 * step + 1]
+        assert (s1, t1, k1) == ((2, b, roll, lc, ls, ls), (b, roll, lc, ls, ls), scales)
+        assert (s2, t2, k2) == ((2, b, ctx - 1, lc, ls, ls), (b, ctx - 1, lc, ls, ls), scales)
+        assert abs(rows[step]["wm_score"] - (v1 + v2)) < 1e-5 * max(1.0, v1 + v2)
+        assert abs(refs[step] - rows[step]["mse_w"] * v1) < 1e-5 * max(1.0, refs[step])
+        assert 0.0 < rows[step]["wm_adv_scale"] <= 1.0
+    for i, kw in enumerate(({"wm_score": "l1"}, {"wm_score": "mscrps", "wm_samples": 1})):
+        with pytest.raises(ValueError):
+            run(f"bad{i}", 1, **kw)
+
+
 def test_sr_mapped_inputs_replace_degrade_only_when_asked(tmp_path, monkeypatch):
     """With an lr_map, the SR validation also scores mapped inputs (a diagnostic); training uses them only for the
     sr_mapped_prob fraction of each batch, and with sr_mapped_prob = 0 its batches are those of a run without one."""

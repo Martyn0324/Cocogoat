@@ -74,3 +74,11 @@ shrinking the last frame toward the mean beats copy at every horizon. So in `wor
 `wm_latent_mse` with `shrunk_copy_latent_mse` (the last frame times a factor fitted on training clips) and
 `zero_latent_mse` (the mean), and check `wm_latent_energy` (near 1 = predictions keep the real frames' energy,
 near 0 = fading to the mean). The log line shows `wm_latent_energy_t8`.
+
+Option (January 2027): `OVERRIDE = '{"wm_score": "mscrps"}'` trains the world model on a multi-scale CRPS over
+2 rollouts per context instead of the MSE. A proper scoring rule is minimised by the distribution of futures, not
+by their mean, so the samples need not shrink. On the post-mortem's CPU bench (no critics) the MSE world model's
+decoded frames kept 3% of the real brightness at t+8 and this one's 72%, but its strokes were no better placed:
+it draws what it has not learned as plausible strokes (post-mortem, Task 5 root cause 10). Untested with the
+critics. It logs `wm_score` beside `wm_mse` (the first sample's MSE). The generator step runs the world model on
+twice the contexts: if memory runs out, add `"batch": 16`.
