@@ -313,9 +313,14 @@ noise only: one training run per arm).
    side effect of more diverse samples (checked at the user's request, with a reading fixed first): F1's samples
    are slightly less spread in feature space than the control's (total variance 1.08x the reals' against 1.10x),
    cover fewer real images (recall 0.0035 against 0.016) and pass as real less often (precision 0.087 against
-   0.129); 59% of the FD gap is a shift of their average features away from the real images'. Whether the decoder's
-   adversarial gradient or its moving during the stage is to blame is what the anchor-only control F3 tests
-   (*running*, CPU bench, ~22:00 UTC).
+   0.129); 59% of the FD gap is a shift of their average features away from the real images'. A decoder swap
+   (the same generated latents through the original and the tuned decoder; readings fixed first) puts the whole
+   gap in the decoder: F1's generator decoded by the original decoder scores as well as the frozen-decoder arm's
+   (FD 0.97x), while the tuned decoder makes every generator's samples worse (FD 1.15x-1.20x, precision down by
+   a quarter to two fifths) as it reconstructs held-out images better (0.74x). The decoder got better on the
+   encoder's latents and worse on generated ones, which are all it decodes at inference. Whether the
+   reconstruction anchor alone does this (it trains the decoder only on the encoder's latents) or the
+   adversarial gradient does is what the anchor-only control F3 tests (*running*, CPU bench, ~22:30 UTC).
 
 **Cost** (*measured* FLOPs, `bench/task3_cost.py`): ~90 GFLOPs per sample and step, of which the image critic
 is 52%, the decoder 23% (its two decodes of real latents 9%), the generator 12% and the latent critic 12%. No cheap

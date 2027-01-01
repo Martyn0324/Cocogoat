@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~19:01 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~19:11 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -775,7 +775,33 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   part1.txt (deterministic: the same numbers as in the full run); when F3's final.pt exists and its process has
   exited: f3_read.py -> f3_read.txt, then the full swap -> full.txt, decswap.json. Watcher $S/e6/wait11.sh (wait10
   + the chain's events).
-- NOTEBOOK 06: HA ARM AND RUN ALL (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
+  Asked the user ~19:05 UTC (no answer yet): should S1's 5% also be the acceptance bar (a tuned decoder passes
+  only if it decodes other generators' latents at most 5% worse at step 4000), fixed before F3 lands?
+  PART 1 RESULT (N = 2000, ended 19:07 UTC; $S/dec/decswap/part1.txt, decswap_part1.json). Checks: D0's fd_rec
+  209.1 and PSNR 22.28 = the bench's fd_vae and step-0 values; D_F1's 155.4 / 23.52 = F1's logged step 4000;
+  L_hold / F2 with D0 and F1 with D_F1 = the FD split's 1268.9 / 1348.3 / 1570.3.
+    generator   with D0 (mean + cov, precision)      with D_F1 (mean + cov, precision)    ratio
+    L_hold      1268.9 (659.9 + 609.0, 0.129)        1525.9 (816.2 + 709.8, 0.098)        1.203
+    F2          1348.3 (684.9 + 663.4, 0.148)        1555.2 (809.1 + 746.2, 0.090)        1.153
+    F1          1312.7 (681.9 + 630.8, 0.131)        1570.3 (837.0 + 733.3, 0.087)        1.196
+  S1 (D_F1): 1.203 / 1.153 -> DEGRADED. S2 (D_F1): fd_rec 0.743 -> IMPROVED (PSNR 23.52 vs 22.28 dB). S1 against
+  my prediction (no clear change); S2 as predicted. S3: F1's gap to F2 +222.0 = decoder
+  +257.6 + generator -35.6: F1's generator with D0 scores 0.974x F2's (1.035x L_hold's), so F1's "hurts" is its
+  decoder's, not its generator's; this contradicts both of my earlier untested readings (both had the generator
+  slowed). No co-adaptation: D_F1 degrades F1's own latents (1.196) as much as the others'. Recall with D_F1:
+  0.0135 / 0.0025 / 0.0035 (D0: 0.0160 / 0.0040 / 0.0040). So the decoder got better on the encoder's latents and
+  worse on generated ones, the only kind it decodes at inference. D_F3 (full swap after F3) says whether the
+  anchor alone does this (it trains the decoder only on the encoder's posterior samples) or the adversarial
+  gradient does. Recorded: evidence.md (E3, after the FD split), postmortem.md (g).
+  F3 DECODER SNAPSHOTS (information only, no thresholds; fixed ~19:11 UTC, the commit that adds this text, before
+  computing; the user's "possibly before it gets optimized and improves more"): F3 saves only its latest state
+  (resume.pt, rewritten after each evaluation, not atomically), so $S/dec/decswap/snap.sh copies it at steps
+  2500 (now), 3000 and 3500 (after the write, checked by loading the copy: step and decoder present) and runs
+  decswap_snap.py on each: S1's ratios for D_F3 at that step on L_hold's and F2's step-4000 latents (the same
+  draws as above), fd_rec / PSNR, and F3's own generator at that step with D0 and with its decoder. With step
+  4000 from the full swap: does the decoder's effect on generated latents grow or shrink with training? F1 has no
+  such snapshots (its resume file was overwritten).
+ (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
   gives readable results from "Run all"). Done ~17:33 UTC, not yet run on a GPU:
   - ARMS = TW, ES, HA ('--loss haar', the CPU run's options); MS stays optional. READINGS FOR HA, fixed ~17:18 UTC
     before any GPU run of HA (docstring of bench/wm_ab_report.py; notebooks/06_world_model_loss_ab.md): HA vs TW:

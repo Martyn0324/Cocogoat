@@ -611,13 +611,34 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
     over-dispersion explanation is contradicted: F1's samples are a little less spread than L_hold's and cover
     fewer real images (recall 0.22x). 59% of F1's excess FD (+177.1 of +301.4) is the mean term: its samples'
     average features moved away from the reals'.
+  - Post hoc, decoder swap (the user's question ~18:50 UTC: is the decoder degraded, and how much of that is
+    acceptable?), readings fixed before computing (CHECKPOINT.md "E3 POST HOC, DECODER SWAP"): the same 2000 EMA
+    samples per run (the FD split's latent draws) decoded by the original decoder D0 and by F1's tuned decoder
+    D_F1, FD against the 2000 held-out reals; the checks reproduce the bench's and the FD split's numbers exactly.
+
+    | generator | FD with D0 | FD with D_F1 | ratio | precision D0 / D_F1 |
+    |---|---|---|---|---|
+    | L_hold | 1268.9 | 1525.9 | 1.203 | 0.129 / 0.098 |
+    | F2 | 1348.3 | 1555.2 | 1.153 | 0.148 / 0.090 |
+    | F1 | 1312.7 | 1570.3 | 1.196 | 0.131 / 0.087 |
+
+    Reconstructions of the held-out images by D_F1: fd_rec 0.743x D0's (209.1 -> 155.4), PSNR 22.28 -> 23.52
+    dB. Readings: S1 degraded (>= 1.05x for both generators trained with D0; prediction: no clear change); S2
+    improved (<= 0.90x; as predicted). Beside (S3): F1's FD gap to F2, +222.0 = decoder +257.6 + generator -35.6.
+    F1's generator decoded by D0 scores 0.974x F2's, so the gap is the decoder's; this contradicts both readings
+    in the next paragraph, which had the generator slowed. D_F1 is not tuned to its own generator: it degrades
+    F1's latents (1.196x) as much as the others'. The mean term grows by 124-156 with D_F1, the covariance term
+    by 83-103. So the decoder got better on the encoder's latents and worse on generated ones, the only kind it
+    decodes at inference. F3's decoder tells whether the reconstruction anchor alone does this (it trains the
+    decoder only on the encoder's posterior samples) or the adversarial gradient does.
   F1 resumed twice from its checkpoints (container restart: at step 1001; OOM kill at 07:47, my error: at step
-  2501). The checkpoint restores the generator, EMA, critics, decoder, all optimisers and torch's random state
-  (the bench's only random source; not checked bit for bit on this bench); the FD ratio shows no jump at
-  either resume (1.023x at 1000, 1.051x at 1500; 1.185x at 2500, 1.217x at 3000). My reading, not tested: either the decoder's adversarial gradient absorbs part of the critic's
-  pressure that should reach the generator, or the decoder moving during the stage (the generator chases a
-  changing map) slows the generator. F3 (the anchor alone, `--dec_adv 0`, the same random draws) separates the
-  two; its readings were fixed at ~05:15 UTC, before it started (CHECKPOINT.md).
+  2501). The checkpoint restores the generator, EMA, critics, decoder, all optimisers and torch's random state (the
+  bench's only random source; not checked bit for bit on this bench); the FD ratio shows no jump at either resume
+  (1.023x at 1000, 1.051x at 1500; 1.185x at 2500, 1.217x at 3000). My reading, not tested (contradicted by the
+  decoder swap above): either the decoder's adversarial gradient absorbs part of the critic's pressure that should
+  reach the generator, or the decoder moving during the stage (the generator chases a changing map) slows the
+  generator. F3 (the anchor alone, `--dec_adv 0`, the same random draws) was to separate the two; its readings were
+  fixed at ~05:15 UTC, before it started (CHECKPOINT.md).
 
 ## Task 5 dress rehearsal and the wm_adv_cap A/B (bench/t5_rehearsal.py; 2026-12-31)
 - Setup: Task 5's own run() with prepare_data and the feature network monkeypatched: coloured Moving MNIST (2
