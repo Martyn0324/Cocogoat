@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~04:45 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~05:15 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -480,6 +480,24 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   F2 result (04:31): FD 1336.6 vs L_hold's 1250.7 at step 4000 (1.069x): inside 0.90x-1.10x; no failure
   signature (pair spread falls 0.965 -> 0.620, FD keeps falling) -> inconclusive. The image critic's gap climbs
   2.08 -> 2.82 while L_hold's falls 1.72 -> 1.11 (evidence.md, E3 table).
+  F3, readings fixed 2027-01-01 ~05:15 UTC, before it starts (seen by then: F2 complete; F1 to step 1500: FD
+  1.019x / 1.023x / 1.051x L_hold's at 500 / 1000 / 1500, fd_rec 209.1 -> 203.8 -> 192.9 -> 183.9, psnr_rec
+  22.28 -> 22.90 dB). F1's exact arguments with --dec_adv 0: the decoder trains on its reconstruction anchor
+  alone (L1 + LPIPS on posterior samples of training images: the loss of Stability AI's sd-vae-ft-ema, which
+  fine-tuned only the decoder), next to the same real-pixel critic and generator. The random draws are F1's
+  (dec_adv only scales a gradient), so the batches are identical. Question (the user's reply to the F2 result:
+  the decoder must not be degraded):
+  does the decoder's adversarial gradient add sample quality beyond the anchor's training, and at what cost to
+  reconstructions? Readings at step 4000 (or the last common evaluation >= 2000, said so):
+  (i) F1 vs F3: the adversarial part helps if FD(F1) <= 0.90x FD(F3) and fd_rec(F1) <= 1.10x fd_rec(F3); hurts
+  if FD(F1) >= 1.10x FD(F3) or fd_rec(F1) >= 1.10x fd_rec(F3); else no measurable difference, and the
+  anchor-only version is preferred (nothing pulls its decoder away from reconstructing). (ii) F3 vs F2 (same
+  critic, decoder frozen): fine-tuning on reconstruction alone helps if FD(F3) <= 0.90x FD(F2), hurts if >=
+  1.10x, else no measurable difference. (iii) As F1: fd_rec(F3) <= 1.10x fd_vae (209.1). Predictions: (i) no
+  measurable difference (at dec_adv 0.1 the adversarial gradient is a tenth of the anchor's at the decoder's
+  last layer); (ii) unknown: the bench's FD is dominated by the generator's own error (FD vs decoded reals
+  ~860-900 at step 4000 against the decoder's 209). Launcher $S/dec/f3.sh: starts F3 in F1's slot when F1 ends
+  (e5r/HOLD for ~1 min so the world-model orchestrator does not take it); ~9 s per step -> ~10 h.
 Step cost (bench/vae_step_cost.py, 1 thread, interleaved, ~20:05 UTC; the VAE part of a step: forward, L1 +
 LPIPS + KL, backward; f8 bench config, 16 x 32 px crops): plain 722 ms, GRN 785 ms (+8.8%), decoder-only 616 ms
 (-14.8%); the critic's share of a full step dilutes both. Under the E1 rule (>= 20% cheaper) a decoder-only
