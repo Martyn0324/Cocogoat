@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~05:15 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~07:15 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -431,6 +431,13 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   $S/e5/readings.py e5c applies them (R4 counts as ARM=n arguments). Predictions: HA vs MS no clear effect (the
   toys' ranges overlap: blob cosine 0.74-0.80 vs 0.65-0.79); MS4 vs MS uncertain (the toys' gain from 8 samples
   was at equal steps, not equal compute).
+  E5 RESULT (ES ended 07:03, its post-hoc evaluation 07:05; evidence.md "E5"): fails. R1 fails at t4 and t8
+  (decoded brightness 0.71 / 0.48 / 0.35); R1b passes (0.98 / 1.02 / 1.01); R2 fails (ensemble-mean MSE 1.28x /
+  1.29x TW's); R3 passes (energy score 0.76-0.78x TW's at every horizon); R4 1 of 4 clips (2 if clip 2's short
+  bar counts: dots and one stroke fragment at t4, no recognisable digit); R5 post hoc passes (1.00 / 0.86 / 0.88
+  / 1.26, D5 0.227; TW fails, D5 0.673). TW = M0 bit for bit at all 61 evaluations; no memorisation (0.98 both).
+  Not ported. For E5b's factor rule ES's R4 count is 1; where ES = 2 would change a verdict, report both. ESG
+  started 07:05:39 (MS at step 3500, MSG 2800 at 07:10).
 
 ## Decoder experiments (user back ~19:20 UTC; decoder = main image-quality bottleneck, user ~19:45)
 User's side conversation ("VAE crop explanation") asked: (1) what Task 3's critics see as real and whether they
@@ -498,6 +505,9 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   last layer); (ii) unknown: the bench's FD is dominated by the generator's own error (FD vs decoded reals
   ~860-900 at step 4000 against the decoder's 209). Launcher $S/dec/f3.sh: starts F3 in F1's slot when F1 ends
   (e5r/HOLD for ~1 min so the world-model orchestrator does not take it); ~9 s per step -> ~10 h.
+  F1 interim at 07:10 (not a reading; the rule is read at step 4000): FD 1.019 / 1.023 / 1.051 / 1.097 / 1.185x
+  L_hold's at steps 500-2500 (fd_dec 1481 vs 1168 at 2500), while fd_rec falls 209.1 -> 170.8 and psnr_rec rises
+  22.28 -> 23.19 dB; image critic gap 2.38 vs 1.38. F2 was at 1.048x at 2000 and 1.032x at 3000.
 Step cost (bench/vae_step_cost.py, 1 thread, interleaved, ~20:05 UTC; the VAE part of a step: forward, L1 +
 LPIPS + KL, backward; f8 bench config, 16 x 32 px crops): plain 722 ms, GRN 785 ms (+8.8%), decoder-only 616 ms
 (-14.8%); the critic's share of a full step dilutes both. Under the E1 rule (>= 20% cheaper) a decoder-only
@@ -539,10 +549,11 @@ restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced a
   compare the source's shape or mtime.
 
 ## Next steps
-1. When results land, fill the "running" items in postmortem.md: E5 (TW ~05:35, ES ~07:25: $S/e5/readings.py e5,
-   post-hoc R5/D5, comparison with $S/e5/killed/ via $S/e5r/compare.py), E5b (~09:00-11:40; Task 5 root cause
-   10) and E3 (F2 done, inconclusive; F1 ~12:30; Task 3 root cause 2 (g)). (Done: pan proxy, L_hold vs L_def, L_lat,
-   V_crop32, seams A/B, Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res, E1, E2, the cap A/B, E4.)
+1. When results land, fill the "running" items in postmortem.md: E5b (MS ~08:55, MSG ~09:20, ESG ~11:00:
+   $S/e5/readings.py e5b ES=1 MS=n ...; Task 5 root cause 10), E5c (HA, MS4 after them), E3 (F2 done,
+   inconclusive; F1 ~10:45, then F3 ~21:00; Task 3 root cause 2 (g)). (Done: pan proxy, L_hold vs L_def, L_lat,
+   V_crop32, seams A/B, Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res, E1, E2, the cap A/B, E4,
+   E5: fails, evidence.md "E5".)
 2. Optional benches (CPU-cheap first): SR with a 1x1 conv before the last pixel shuffle (sr_bench; -24% SR
    FLOPs, quality unknown).
 3. Full pytest before the final commit.

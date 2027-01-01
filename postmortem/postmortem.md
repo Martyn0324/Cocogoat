@@ -31,7 +31,7 @@ The raw numbers behind it are in `evidence.md`, and the CPU benches that produce
 | 2.1 Long-term memory | No measurable difference | Comparison had no confidence intervals | Same memorisation as Task 2 (rotary time positions, so not the position bug) | Paired bootstrap CIs; validation-chosen checkpoints (done) | A meaningful A/B once the base model beats copy |
 | 3. Latent GAN | FID 64.8 vs reals, 27.2 vs decoded reals; stalled from 11.8k steps | Image critic diverged; decoder floor high | Established: image critic diverged once its R1/R2 weight decayed (gamma 2 -> 0.2). Likely: the VAE decoder (rFID 33) caps FID vs reals | gamma held (done, 0d0b7af; on a latent-GAN bench the decayed schedule stalled at the same point and ended 6% behind); longer VAE budget; resize decoder in the VAE (done, tested); VAE trained on 32 px crops (done, tested); best checkpoint exported (done, tested) | Training keeps improving after 12k steps; FID vs decoded reals below 27; FID vs reals limited by the VAE until its decoder improves (crops give it ~3x more steps per FLOP; f8 bench at equal compute: LPIPS 0.197 vs 0.229, FD 228 vs 396) |
 | 4. 1024 px GAN | FID_1024 11.4 (base 11.06, still falling) | Base still improving at the end; SR only +0.7 dB over bicubic | Established: base stage budget-limited. The SR's small PSNR gain is by design (L1 + LPIPS loss): LPIPS 0.304 -> 0.168 | More base hours (user's budget); no change to the gamma schedules. A Frechet distance in CLIP space as a check on Inception FID, which can fall without better faces (done, tested) | Lower FID along the observed curve (11.15 -> 11.06 over the last hour: slow gains); if the gain is real, `fd_clip_1024` falls too |
-| 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32). Also: the first frames of generated videos came from outputs training never reached. On a CPU rehearsal, its first training: the world model does not learn motion, with its critics in charge (frames keep texture, lose the dynamics) or capped (predictions shrink toward the mean latent and fade); open (root cause 10) | Gradient checkpointing (done, tested): 0.43 GB per clip with the KV cache; window fix (done); context loss (done, tested); KV-cached rollout + pre-encoded latents: ~2.4x fewer FLOPs per step, 9 GB less GPU memory (done, tested); resize decoder in the VAE (done, tested); VAE trained on 128 px crops (done, tested) | Trains at batch 32 (~14 GB of activations), up to ~2.4x more steps per hour. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling); crops give it ~3.5x more steps per FLOP (bench, at equal compute: +4.6 to +5.5 dB, LPIPS 0.28-0.39x, FD 0.1-0.2x of whole-image training's); the resize decoder removes the row seams (1.34 on Colab; none on the bench). Motion: not yet shown to train (root cause 10); watch `shrunk_copy_latent_mse` and `wm_latent_energy` |
+| 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32). Also: the first frames of generated videos came from outputs training never reached. On a CPU rehearsal, its first training: the world model does not learn motion, with its critics in charge (frames keep texture, lose the dynamics) or capped (predictions shrink toward the mean latent and fade); open (root cause 10) | Gradient checkpointing (done, tested): 0.43 GB per clip with the KV cache; window fix (done); context loss (done, tested); KV-cached rollout + pre-encoded latents: ~2.4x fewer FLOPs per step, 9 GB less GPU memory (done, tested); resize decoder in the VAE (done, tested); VAE trained on 128 px crops (done, tested) | Trains at batch 32 (~14 GB of activations), up to ~2.4x more steps per hour. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling); crops give it ~3.5x more steps per FLOP (bench, at equal compute: +4.6 to +5.5 dB, LPIPS 0.28-0.39x, FD 0.1-0.2x of whole-image training's); the resize decoder removes the row seams (1.34 on Colab; none on the bench). Motion: not yet shown to train (root cause 10; an energy-score loss brought back the latents' energy but not digit structure; structure-aware losses under test); watch `shrunk_copy_latent_mse` and `wm_latent_energy` |
 
 ## Colab run plan (in this order; the budgets are yours)
 
@@ -513,13 +513,20 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
      checked post hoc on 40 training and 40 held-out clips with 4 samples each, do not memorise (training /
      held-out t+1 MSE 1.08-1.09) and nearly ignore their noise input (ensemble spread <= 0.072, the latents'
      variance being 0.99): the critics did not make the world model stochastic.
-   - *Candidate fix under test* (E5 and E5b, criteria fixed before any result): train the rollout on a proper
-     scoring rule over two samples per context instead of MSE, so the best answer is the distribution of futures,
-     not their mean. E5 uses the energy score of whole latent frames. On toys it always penalises the mean but
-     cannot tell structure from noise of the right size at this frame size (1024 values; evidence.md, "Energy
-     score: what it sees as the event grows"), so E5b adds multi-scale CRPS (`multiscale_crps`) and one noise
-     vector per frame shared by all tokens. Other suspect, *not tested*: the motion is small for the latent grid
-     (2-4 px per frame, a quarter to half of an 8 px latent cell).
+   - *Candidate fix, tried: fails its rules* (E5, criteria fixed before the run; evidence.md, "E5"). The idea
+     was to train the rollout on a proper scoring rule over two samples per context instead of MSE, so that the
+     best answer is the distribution of futures, not their mean. E5 used the energy score of whole latent
+     frames. Against MSE on the same bench (6000 steps) it restores the latents' energy (ratio 0.98 / 1.02 /
+     1.01 at t+1 / t+4 / t+8, MSE's 0.77 / 0.51 / 0.37) and beats MSE's distributional forecast at every horizon
+     (4-sample energy score 0.76-0.78x MSE's). But its decoded predictions stay dim (0.71 / 0.48 / 0.35 of the
+     real frames' brightness; rule >= 0.7 at all three), and at t+4 they show a few dots or one stroke fragment,
+     not digits (1 clip of 4; rule >= 3). Its ensemble mean is also 28-29% worse than MSE's prediction. This
+     matches the toys: at this frame size (1024 values) the whole-frame score cannot tell structure from
+     noise of the right size (evidence.md, "Energy score: what it sees as the event grows"). Not ported.
+   - *Under test* (E5b and E5c, same bench, criteria fixed before the runs): multi-scale CRPS
+     (`multiscale_crps`), one noise vector per frame shared by all tokens, Haar CRPS (`haar_crps`) and 4
+     samples per context. Other suspect, *not tested*: the motion is small for the latent grid (2-4 px per
+     frame, a quarter to half of an 8 px latent cell).
 
 **Not changed: the critics' R1/R2 schedules** (the latent part tested on the bench; no Task 5 run has trained
 yet). D_img decays gamma

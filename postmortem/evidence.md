@@ -792,3 +792,46 @@ points had to be checked before reading E5. All runs: CPU, 1 thread, seconds to 
   density along any axis of a multi-dimensional Gaussian must also be Gaussian", so this rules out a Gaussian
   image density); the review also reports positive kurtosis for filtered natural movies (van Hateren & Ruderman
   1998).
+
+
+## E5: energy-score loss on the MSE-only bench (readings fixed in CHECKPOINT.md 2027-01-01 00:16 UTC; result 07:05 UTC)
+- Setup: bench/t5_mse_only.py as E4's M0 (6000 steps, pace 1.667e-4, Adam beta1 0, horizon 8, 1 thread, one
+  seed) with --ens 4 --train_eval 40 --save --ckpt_every 500. TW: the MSE terms (M0 again). ES: the energy score
+  over two rollouts per context (cocogoat.losses.energy_score). Both restarted from scratch after the container
+  restart of ~02:51 UTC. The restarted runs reproduce the killed runs' rows exactly (TW to step 2300, ES to
+  1700), and TW reproduces M0 bit for bit at all 61 evaluations (steps 0-6000).
+- Readings at step 6000 (40 held-out clips; TW the reference). R5 comes from the post-hoc evaluation of each
+  --save file, which makes its own noise draws (ES's brightness there: 0.76 / 0.49 / 0.38):
+
+  | reading | rule | ES | TW | ES passes |
+  |---|---|---|---|---|
+  | R1 decoded brightness / real, t1 / t4 / t8 | >= 0.7 at all three | 0.71 / 0.48 / 0.35 | 0.41 / 0.06 / 0.03 | no |
+  | R1b latent energy ratio, t1 / t4 / t8 | 0.8-1.25 | 0.98 / 1.02 / 1.01 | 0.77 / 0.51 / 0.37 | yes |
+  | R2 ensemble-mean MSE, t1 / t4 | <= 1.15x TW's | 0.248 / 0.719 (1.28x / 1.29x) | 0.194 / 0.558 | no |
+  | R3 energy score (4 samples), t1 ... t8 | below TW's at every horizon | 0.31 ... 0.61 (0.76-0.78x) | 0.41 ... 0.79 | yes |
+  | R4 digit strokes at t4 (grid) | >= 3 of 4 clips | 1 of 4 | - | no |
+  | R5 pooled energy at t4, scales 1 / 2 / 4 / 8 | 0.67-1.5 at all four | 1.00 / 0.86 / 0.88 / 1.26 (D5 0.23) | 0.51 / 0.63 / 0.74 / 0.79 (D5 0.67) | yes (TW no) |
+
+  Verdict under the rule fixed before the run: fails (R1 fails at t4 and t8). The sharpened prediction was: R1
+  and R3 pass, R4 likely fails. R3 and R4 came out as predicted; R1 did not. E5b's prediction that ES fails R5
+  was wrong.
+- R4 by eye (rows 2 and 3 of the 6000 grid, not in the repo). At t4, clip 1 shows one short stroke (its white
+  digit is missing), clip 2 two dots and a short bar, and clips 3 and 4 two to four isolated dots. No clip shows
+  a recognisable digit: count 1 (2 if clip 2's bar counts). Pixels above 40/255 at t4, real vs ES: 82 / 30,
+  57 / 44, 158 / 25, 70 / 22.
+- What it says. ES puts the right amount of energy into the latents at every scale (R1b, R5) and forecasts the
+  distribution better than MSE (R3). But the VAE decodes its latents into a few bright dots. Here the missing
+  brightness is not shrinkage, since the latent energy is right: it is energy that the decoder does not turn into
+  strokes. ES's ensemble mean is 28-29% worse than MSE's prediction, though still below the shrunken copy (t1 /
+  t4: 0.248 / 0.719 vs 0.332 / 0.857).
+
+  Post hoc (not a reading): its ensemble is nearly calibrated. Ensemble-mean MSE over the members' variance is
+  1.25 / 1.29 / 1.35 at t1 / t4 / t8, against 1.25 expected when the truth and the 4 members are exchangeable.
+  So the score did what a proper scoring rule does, without the structure. This matches the toys: at 1024
+  values, the whole-frame score cannot tell structure from noise of the right size. R5's band did not detect
+  the missing structure, so R4 stays the structure reading.
+
+  Trend: ES's decoded brightness at t4 rose 0.31 / 0.41 / 0.48 at steps 2000 / 4000 / 6000 (TW 0.03 / 0.05 /
+  0.06). Memorisation: none (training / held-out t1 MSE 0.98 for both).
+- Consequence (rule fixed before the run): no energy-score anchor is ported to Task 5; it is reported as tried.
+  E5b (multi-scale CRPS, shared noise) and E5c (Haar CRPS, 4 samples per context) run on the same bench.
