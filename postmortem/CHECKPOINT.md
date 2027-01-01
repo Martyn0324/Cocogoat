@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~12:26 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~13:02 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -431,6 +431,14 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   $S/e5/readings.py e5c applies them (R4 counts as ARM=n arguments). Predictions: HA vs MS no clear effect (the
   toys' ranges overlap: blob cosine 0.74-0.80 vs 0.65-0.79); MS4 vs MS uncertain (the toys' gain from 8 samples
   was at equal steps, not equal compute).
+  E5c HA RESULT (ended 12:58 with post hoc; readings.py e5c MS=3 HA=3, and HA=2): R1, R1b, R2 (amended), R3, R5
+  pass; D5 0.122 (MS 0.191) -> D5 HA/MS 0.64. R4 = 3 by my count (clips 1, 3, 4; clip 4 a short horizontal bar near
+  the real 4's foot, counted as MS's bar was; clip 2 a dot and a bar, left out as ES's was) -> "fixes fading
+  (MSE-only setting)" and Haar vs MS "improves structure"; if clip 4 is not counted (R4 2): "restores energy with
+  unstructured noise" and "no clear effect". Stroke F1 t4 0.28 in-run / 0.23 post hoc (MS 0.21, copy 0.19).
+  New test test_task5_score_anchor_each_kind_calls_its_scoring_rule (score_anchor for energy / mscrps / haar, 32x32
+  grid; 3 mutations caught). Recommendation (mscrps vs haar) decided after MS4 (~13:25): by E5b's consequence, MS
+  stays recommended "unless MSG/HA/MS4 beat it by their fixed rules"; HA beats it on my count of 3.
   E5 RESULT (ES ended 07:03, its post-hoc evaluation 07:05; evidence.md "E5"): fails. R1 fails at t4 and t8
   (decoded brightness 0.71 / 0.48 / 0.35); R1b passes (0.98 / 1.02 / 1.01); R2 fails (ensemble-mean MSE 1.28x /
   1.29x TW's); R3 passes (energy score 0.76-0.78x TW's at every horizon); R4 1 of 4 clips (2 if clip 2's short

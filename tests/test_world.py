@@ -1419,6 +1419,30 @@ def test_task5_score_anchor_scores_several_rollouts_per_context(tmp_path, monkey
             run(f"bad{i}", 1, **kw)
 
 
+def test_task5_score_anchor_each_kind_calls_its_scoring_rule():
+    """score_anchor for every non-MSE wm_score (the stage test above runs "mscrps" end to end): "energy" scores each
+    latent frame as one event; "mscrps" and "haar" pool by every power of two dividing the latent grid (for a
+    non-square grid, the gcd of its sides), up to Task 5's 32 x 32; a one-frame context (no teacher-forced
+    predictions) scores 0."""
+    import cocogoat.tasks.task5_world_gan as t5
+    from cocogoat.losses import energy_score, haar_crps, multiscale_crps
+
+    assert t5.score_scales(8) == (1, 2, 4, 8) and t5.score_scales(12) == (1, 2, 4)
+    assert t5.score_scales(32) == (1, 2, 4, 8, 16, 32)
+    g = torch.Generator().manual_seed(0)
+    s = torch.randn(2, 3, 2, 4, 8, 16, generator=g)  # (m, B, T, C, h, w): gcd(8, 16) = 8 -> scales 1, 2, 4, 8
+    t = torch.randn(3, 2, 4, 8, 16, generator=g)
+    assert torch.equal(t5.score_anchor("energy", s, t), energy_score(s, t, 3))
+    assert torch.equal(t5.score_anchor("mscrps", s, t), multiscale_crps(s, t, (1, 2, 4, 8)))
+    assert torch.equal(t5.score_anchor("haar", s, t), haar_crps(s, t, (1, 2, 4, 8)))
+    s32, t32 = torch.randn(2, 1, 1, 2, 32, 32, generator=g), torch.randn(1, 1, 2, 32, 32, generator=g)
+    assert torch.equal(t5.score_anchor("haar", s32, t32), haar_crps(s32, t32, (1, 2, 4, 8, 16, 32)))
+    for kind in ("energy", "mscrps", "haar"):
+        assert torch.isfinite(t5.score_anchor(kind, s32, t32))
+        zero = t5.score_anchor(kind, s[:, :, :0], t[:, :0])
+        assert zero.shape == () and zero.item() == 0.0
+
+
 def test_sr_mapped_inputs_replace_degrade_only_when_asked(tmp_path, monkeypatch):
     """With an lr_map, the SR validation also scores mapped inputs (a diagnostic); training uses them only for the
     sr_mapped_prob fraction of each batch, and with sr_mapped_prob = 0 its batches are those of a run without one."""

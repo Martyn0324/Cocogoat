@@ -970,6 +970,35 @@ points had to be checked before reading E5. All runs: CPU, 1 thread, seconds to 
   frame-wide offsets that change from draw to draw. The latent energy ratio (R1b) agrees within 0.035 for every
   arm.
 
+## E5c: Haar CRPS and 4 samples per context (2027-01-01; readings fixed ~03:18 UTC, before any E5c run)
+Readings in CHECKPOINT.md ("E5c"): R1-R4 and R1b as E5 (TW at 6000 the reference), R5 and D5 post hoc as E5b;
+Haar (HA against MS): improves structure if D5(HA) < 0.75x D5(MS) and HA's R4 count is not lower, worsens if >
+1.33x, otherwise no clear effect; samples (MS4 against MS, equal compute): the same rule.
+- HA (`--loss haar`: the CRPS of every latent value after 1/2/4/8 average pooling plus, at each scale above 1, of
+  the three differences between a cell's half-size sub-cells: left minus right, top minus bottom, diagonal minus
+  anti-diagonal; 2 samples per context, per-token noise, 6000 steps; ended 12:58 UTC with its post-hoc
+  evaluation). R1 passes (1.10 / 0.99 / 0.88; post hoc 1.19 / 1.11 / 1.06); R1b passes (0.98 / 0.98 / 0.94); R2
+  (amended) passes (1.09x / 1.07x TW's); R3 passes (energy score 0.77-0.80x TW's, 0.98-1.00x MS's); R5 passes with
+  the flattest scale profile of any arm (scale energy at t4 1.03 / 0.88 / 0.93 / 0.98 at pooling 1 / 2 / 4 / 8),
+  D5 0.122 (MS 0.191, ES 0.227).
+  R4, my count on e5c/HA_rollout_06000.png (row 3 against row 2; enlarged in the t4 comparison figure): clip 1 a
+  curved stroke, a whole hook like MS's (beside the real digit, not on it); clip 3 two short strokes and a blob
+  where the real lower digit is; clip 4 a short horizontal bar near the foot of the real 4 with two dots; clip 2
+  a dot and a short bar. I count clips 1, 3 and 4 -> 3 of 4, counting clip 4's bar as I counted MS's bar and
+  leaving out clip 2's dot and bar as I left out ES's. The call on clip 4 decides the outcome: with 3, the verdict
+  is "fixes fading (MSE-only setting)" and Haar against MS "improves structure" (D5 0.64x, R4 not lower); with 2,
+  "restores energy with unstructured noise" and "no clear effect (D5 better, but an R4 count is lower)". 4 if
+  clip 2 counts too: same as 3.
+  Information (not readings): stroke F1 t1 / t4 / t8 0.52 / 0.28 / 0.11 in the run's evaluation, 0.52 / 0.23 /
+  0.14 post hoc (MS 0.52 / 0.21 / 0.12 post hoc; copying the last frame 0.62 / 0.19 / 0.10): as for MS, the
+  samples land on the real strokes at t4 about as often as the copied last frame; the in-run and post-hoc values
+  at t4 differ by 0.05, so HA's 0.02 over MS is within draw noise. Ink ratio 1.01 / 0.88 / 0.77 (post hoc 1.08 /
+  0.99 / 0.94). Spread 0.97 / 0.94 / 0.88x its corrected mean's error; no memorisation (training / held-out t1
+  1.05).
+  Task 5: wm_score = "haar" was untested in the stage; test_task5_score_anchor_each_kind_calls_its_scoring_rule
+  (added now) checks score_anchor for "energy", "mscrps" and "haar", including Task 5's 32 x 32 grid (pooling 1 to
+  32); three deliberate mistakes in score_anchor each made it fail.
+
 ## E6: can the world model learn the bench's motion at all? (2027-01-01; readings fixed ~09:38 UTC, commit 6b1f156)
 Readings in CHECKPOINT.md ("E6 READINGS"), fixed before any E6 run; MSE loss and TW's bench options unless
 stated. The new --lr_mult option left the default path unchanged: with it at 1, TW's options stopped at step 200
