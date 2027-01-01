@@ -45,6 +45,11 @@ better if E1 favours it and its energy score is not worse; on an E1 tie, the run
 it is better; otherwise no clear winner. Each MS run costs about as much as the ES run of the same schedule (about
 5/3 of the two-arm plan's time in all).
 
+**How much C4 moves between noise draws** (information, added 2027-01-01 after the CPU runs; the readings above
+are unchanged). On the CPU bench, two evaluations of the same weights on the same clips with different noise draws
+gave brightness ratios up to 0.06 apart for ES and up to 0.17 apart for MS (`postmortem/evidence.md`, "How stable
+the brightness reading is"). A C4 result decided by a brightness close to 0.7 may not repeat with another draw.
+
 **Stroke F1** (`cocogoat.metrics.video.stroke_f1`). Decoded pixels whose brightest channel exceeds 0.25 are ink
 (every digit is drawn with one channel at full intensity). Precision: predicted ink within 1 px of real ink;
 recall: real ink within 1 px of predicted ink; F1 is their harmonic mean (0 for a frame with no ink). Both sides
