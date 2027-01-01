@@ -495,6 +495,12 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   critics, recommended for a Colab A/B; MS's loss (mscrps) as the recommended value unless MSG/HA/MS4 beat it
   by their fixed rules. Notebook 06 gets MS as an optional arm (off by default), read against TW with C1-C5
   unchanged.
+  READINGS MS AGAINST ES ON THE GPU, fixed ~09:00 UTC before any GPU run of MS (wm_ab_report.compare_pair):
+  E1 stroke F1 at t4, a difference >= 0.05 favours the higher; E2 a run's energy score is "not worse" if <= 1.05x
+  the other's at every horizon. Better: E1 favours it and its energy score is not worse; on an E1 tie, the run
+  holding C4 while the other fails it; otherwise no clear winner. Dry run of the report on the CPU models' post-hoc
+  evaluations (a test of the code, not a reading: CPU, 6000 steps): ES and MS each beat TW (C2 +0.17), MS beats
+  ES on the tie-break (E1 +0.004; only MS holds C4).
 
 ## Decoder experiments (user back ~19:20 UTC; decoder = main image-quality bottleneck, user ~19:45)
 User's side conversation ("VAE crop explanation") asked: (1) what Task 3's critics see as real and whether they

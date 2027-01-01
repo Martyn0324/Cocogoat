@@ -19,6 +19,7 @@ parameters), 4 real context frames, 4 trained rollout positions, evaluated 8 fra
 |---|---|---|
 | TW | MSE on the rollout and on the context's next-frame predictions | 1 |
 | ES | energy score on both (`cocogoat.losses.energy_score`) | 2 |
+| MS (optional; cell 4, one line) | multi-scale CRPS on both (`cocogoat.losses.multiscale_crps`: the CRPS of every latent value after 1/2/4/8 average pooling) | 2 |
 
 Each arm runs 6,000 and 30,000 steps (batch 16; lr cosine 2e-4 to 5e-5 and beta2 0.9 to 0.99 over each run;
 Adam beta1 0). Every 100 steps it logs held-out latent MSE per horizon, decoded brightness against the real
@@ -35,6 +36,14 @@ run's final evaluation, ES against TW at the same schedule:
 - verdict: ES better if C1 holds, C2 favours ES and C3 holds; TW better if C2 favours TW or C3 fails;
   otherwise no clear winner. Longer training helps an arm if its 30,000-step latent MSE is <= 0.8x its 6,000-step
   one at t1 and t4.
+
+**Optional arm MS** (added 2027-01-01 ~09:00 UTC, after MS passed the CPU bench's readings: `postmortem/evidence.md`,
+"E5b"; it kept the brightness where ES faded, with the same stroke F1 at t4). MS against TW: C1-C5 as above, with
+MS in ES's place. MS against ES, fixed before any GPU run of MS: E1, stroke F1 at t4: a difference of >= 0.05
+favours the higher; E2, a run's energy score is "not worse" if it is <= 1.05x the other's at every horizon. A run is
+better if E1 favours it and its energy score is not worse; on an E1 tie, the run that holds C4 while the other fails
+it is better; otherwise no clear winner. Each MS run costs about as much as the ES run of the same schedule (about
+5/3 of the two-arm plan's time in all).
 
 **Stroke F1** (`cocogoat.metrics.video.stroke_f1`). Decoded pixels whose brightest channel exceeds 0.25 are ink
 (every digit is drawn with one channel at full intensity). Precision: predicted ink within 1 px of real ink;

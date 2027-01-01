@@ -18,6 +18,11 @@ Comparison readings, fixed 2027-01-01 ~07:55 UTC before any GPU run (postmortem/
   C5 no memorisation: train / held-out MSE at t1 >= 0.8 (each run; below it the run is flagged).
   Verdict: the run is better if C1 holds, C2 favours it and C3 holds; the reference is better if C2 favours the
   reference or C3 fails; otherwise no clear winner.
+Two non-reference runs (MS against ES; fixed 2027-01-01 ~09:00 UTC, before any GPU run of MS), per schedule:
+  E1 strokes in place: stroke F1 at t4, first minus second: >= +0.05 favours the first, <= -0.05 the second;
+  E2 distribution: a run's energy score is "not worse" if <= 1.05x the other's at every horizon.
+  Verdict: a run is better if E1 favours it and its energy score is not worse; on an E1 tie, the run that holds
+  C4 when the other fails it is better; otherwise no clear winner.
 Across schedules (same arm): longer training helps if the longest schedule's single-sample MSE is <= 0.8x the
 shortest's at t1 and t4. With --cpu_ref the 6000-step group is also compared with the CPU runs (same VAE file):
 a check of the GPU port, not a reading.
@@ -34,9 +39,10 @@ from pathlib import Path
 
 import numpy as np
 
-# The CPU runs of E5 (postmortem/evidence.md "E5"), step 6000, horizons t1 / t4 / t8: the same VAE file and data.
+# The CPU runs of E5 and E5b (postmortem/evidence.md "E5", "E5b"), step 6000, horizons t1 / t4 / t8: the same VAE file and data.
 CPU_REF = {"TW": {"single": [0.1947, 0.5568, 0.7159], "es": [0.4100, 0.6964, 0.7922], "fade": [0.4145, 0.0640, 0.0322]},
-           "ES": {"single": [0.3957, 1.1312, 1.4267], "es": [0.3136, 0.5362, 0.6115], "fade": [0.7076, 0.4755, 0.3532]}}
+           "ES": {"single": [0.3957, 1.1312, 1.4267], "es": [0.3136, 0.5362, 0.6115], "fade": [0.7076, 0.4755, 0.3532]},
+           "MS": {"single": [0.4234, 1.1948, 1.4539], "es": [0.3291, 0.5404, 0.6058], "fade": [1.1779, 0.9562, 0.7184]}}
 
 
 def fmt(v, n=3):
@@ -78,6 +84,28 @@ def compare(m: dict, ref: dict) -> tuple[dict, str]:
         verdict = "the run is better"
     elif c2 == "reference" or not c3:
         verdict = "the reference is better"
+    else:
+        verdict = "no clear winner"
+    return res, verdict
+
+
+def compare_pair(m: dict, o: dict) -> tuple[dict, str]:
+    """Readings E1-E2 for two non-reference runs (the docstring above); returns them and the verdict."""
+    d_ink = None if m["ink"][1] is None or o["ink"][1] is None else m["ink"][1] - o["ink"][1]
+    e1 = "n/a" if d_ink is None else ("first" if d_ink >= 0.05 else "second" if d_ink <= -0.05 else "tie")
+    ok_m = all(x <= 1.05 * y for x, y in zip(m["es_all"], o["es_all"]))
+    ok_o = all(y <= 1.05 * x for x, y in zip(m["es_all"], o["es_all"]))
+    c4_m, c4_o = all(x >= 0.7 for x in m["fade"]), all(x >= 0.7 for x in o["fade"])
+    res = {"E1 stroke F1 at t4 (first - second)": f"{'n/a' if d_ink is None else f'{d_ink:+.3f}'}: favours {e1}",
+           "E2 first's energy score <= 1.05x second's at every horizon": ok_m,
+           "E2 second's energy score <= 1.05x first's at every horizon": ok_o,
+           "C4 no fading (first, second)": f"{'yes' if c4_m else 'no'}, {'yes' if c4_o else 'no'}"}
+    if e1 == "first" and ok_m:
+        verdict = "the first is better"
+    elif e1 == "second" and ok_o:
+        verdict = "the second is better"
+    elif e1 == "tie" and c4_m != c4_o:
+        verdict = f"the {'first' if c4_m else 'second'} is better (E1 tie; only it holds C4)"
     else:
         verdict = "no clear winner"
     return res, verdict
@@ -248,6 +276,14 @@ def main():
                     continue
                 res, verdict = compare(m, ref)
                 md += [f"**{n} against {refs[0]}: {verdict}.**", "", "| reading | result |", "|---|---|"]
+                md += [f"| {k} | {('yes' if v else 'no') if isinstance(v, bool) else v} |" for k, v in res.items()]
+                md.append("")
+        others = [n for n in ms if n in finals and not n.startswith(a.ref)]
+        for i, n1 in enumerate(others):
+            for n2 in others[i + 1:]:
+                res, verdict = compare_pair(ms[n1], ms[n2])
+                md += [f"**{n1} (first) against {n2} (second): {verdict}.**", "", "| reading | result |",
+                       "|---|---|"]
                 md += [f"| {k} | {('yes' if v else 'no') if isinstance(v, bool) else v} |" for k, v in res.items()]
                 md.append("")
         if a.cpu_ref and sched == 6000:
