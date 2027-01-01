@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~14:49 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~14:50 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -544,6 +544,10 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   brightness 0.67 / 0.46 / 0.38, stroke F1 t4 0.38 (copy 0.19), held-out t4 lowest at 3100 (0.429) then rising.
   Consequence as fixed in E6 HA5: no world-model lr port; HA5 (running, ends ~17:30-18:00) is information only.
   Recorded: evidence.md "E6", postmortem.md (root cause 10 E6 bullet, summary table).
+  FULL TEST SUITE ~14:49 UTC caught test_notebooks_are_what_their_generator_writes failing since d115043 (09:31):
+  the wm_score comment was added to notebooks/05_task5_world_gan_1024.ipynb but not to tools/make_notebooks.py
+  (the notebooks' source). Fixed in the generator (the "haar" wording); the test passes. Lesson: after editing a
+  notebook, run the notebook test (or the full suite), not only the task's tests.
   GPU A/B (user ~07:50: "I think ES was doing better than TW there... we'd need to do it in Colab, at least using
   a Tesla T4 GPU"; asked for a notebook, supersedes the E6 question): notebooks/06_world_model_loss_ab.ipynb (+
   .md). TW and ES at 6000 steps (the CPU schedule) and 30000 (5x longer), same bench with --device cuda, same VAE

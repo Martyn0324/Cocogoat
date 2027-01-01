@@ -1071,6 +1071,10 @@ printed the multiplied schedule (checked 11:20 UTC).
     3500-6000: 0.144 / 0.452 against TW's 0.200 / 0.570 over the same steps (0.72x / 0.79x).
   - Energy score 0.88-0.92x TW's at t1-t4, 0.96-1.06x at t5-t8; latent energy 0.88 / 0.78 / 0.72 (TW 0.77 /
     0.51 / 0.37).
+  - The t4 frames (e6/LR5_rollout_06000.png against e5/TW_rollout_06000.png, rows 2-3 of each clip, column 8),
+    looked at, not a reading: TW's are nearly black (a faint mark in clip 4); LR5's show faded parts of the real
+    digits near their true places in each of the 4 clips (clip 3's lower digit in place; clip 1's green stroke a
+    little to the right of the real one).
   - What it means (not a reading): at 5x the lr the model learns more of the motion (t1 error, strokes in place
     at t4, less fading), but on 360 clips it soon fits them better than it generalises, and at t8 it is worse
     than TW. At this lr the bench's full-data limit is generalisation from 360 clips. Consequence as fixed (E6

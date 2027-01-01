@@ -324,6 +324,10 @@ EVAL_HORIZON, VIDEO_FRAMES = 8, 24
 # Config overrides as JSON ('{}' = defaults), e.g. '{"sr_mapped_prob": 0.5}' (see cell 8).
 # '{"vae_stage": {"vae_profile_steps": 20}}' also writes profile_critic_off.txt and profile_critic_on.txt (GPU time
 # per op over 20 steps each) in the VAE folder: they would show why the VAE's steps with the critic are slow.
+# '{"wm_score": "haar"}' trains the world model on a Haar CRPS over 2 rollouts per context instead of the
+# MSE (on the post-mortem's CPU bench the MSE world model faded and this one did not; "mscrps" did nearly as
+# well; untested with the critics). Its generator step runs the world model on 2x the contexts: if memory runs
+# out, add "batch": 16.
 OVERRIDE = '{}'""",
             """# 6) Data, VAE, world-GAN, SR, evaluation + videos (resumes automatically after a disconnect)
 !python -m cocogoat.tasks.task5_world_gan --max_clips {MAX_CLIPS} --vae_hours {VAE_HOURS} --gan_hours {GAN_HOURS} --sr_hours {SR_HOURS} --run_dir {RUN_DIR} --eval_horizon {EVAL_HORIZON} --video_frames {VIDEO_FRAMES} --override '{OVERRIDE}'""",
