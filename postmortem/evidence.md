@@ -631,7 +631,7 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   1.570. The cap's model is below the shrunken copy at t1-t6 and fades; the control is above zeros from t2 on.
   E4's MSE-only arm M0 (beta1 0) fades from step 100: fade 0.17 / 0.03 / 0.02 at steps 100 and 200 (t1 / t4 / t8
   MSE 0.317 / 0.819 / 0.908, then 0.289 / 0.767 / 0.916).
-- How shrunken latents decode (bench/shrink_decode.py; 2027-01-01 ~00:35 UTC). Decoding alpha x (normalised latent)
+- How shrunken latents decode (bench/shrink_decode.py; 2027-01-01 ~00:21 UTC). Decoding alpha x (normalised latent)
   of real images, relative to the unshrunk decode (brightness / contrast = per-image std):
 
   | alpha | E1 control VAE, anime, 9000 steps (256 images) | rehearsal VAE, Moving MNIST, 30 min (192 frames) |
