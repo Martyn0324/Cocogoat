@@ -822,8 +822,8 @@ points had to be checked before reading E5. All runs: CPU, 1 thread, seconds to 
 - What it says. ES puts the right amount of energy into the latents at every scale (R1b, R5) and forecasts the
   distribution better than MSE (R3). But the VAE decodes its latents into a few bright dots. Here the missing
   brightness is not shrinkage, since the latent energy is right: it is energy that the decoder does not turn into
-  strokes. ES's ensemble mean is 28-29% worse than MSE's prediction, though still below the shrunken copy (t1 /
-  t4: 0.248 / 0.719 vs 0.332 / 0.857).
+  strokes. ES's 4-sample average scores 1.28-1.29x MSE's error (but see the correction below: a perfect 4-member
+  ensemble scores 1.25x), and stays below the shrunken copy (t1 / t4: 0.248 / 0.719 vs 0.332 / 0.857).
 
   Post hoc (not a reading): its ensemble is nearly calibrated. Ensemble-mean MSE over the members' variance is
   1.25 / 1.29 / 1.35 at t1 / t4 / t8, against 1.25 expected when the truth and the 4 members are exchangeable.
@@ -835,3 +835,27 @@ points had to be checked before reading E5. All runs: CPU, 1 thread, seconds to 
   0.06). Memorisation: none (training / held-out t1 MSE 0.98 for both).
 - Consequence (rule fixed before the run): no energy-score anchor is ported to Task 5; it is reported as tried.
   E5b (multi-scale CRPS, shared noise) and E5c (Haar CRPS, 4 samples per context) run on the same bench.
+- CORRECTED ~07:40 UTC (after the user asked whether the MSE model beat ES). R2's threshold (1.15x TW's) was set
+  below what a perfect 4-member ensemble scores: if the truth and the 4 members are exchangeable, the ensemble
+  mean's MSE is (1 + 1/4) = 1.25x the conditional mean's, so R2 could not pass for a calibrated forecaster.
+  Corrected for ensemble size (ensemble-mean MSE minus spread / 4, an unbiased estimate of an infinite ensemble's
+  mean error), ES is 1.02 / 1.06 / 1.06 / 1.04 / 1.02 / 1.04 / 1.05 / 1.05x TW's error at t1 ... t8 (0.99-1.05x
+  at step 2000, 1.02-1.06x at 4000): its mean is 2-6% behind MSE's. ES's spread is 0.96-1.03x TW's MSE at every
+  horizon, and its single sample scores 1.54-1.59x its 4-sample average (1.6x expected for a calibrated
+  forecaster). So, against MSE: single sample worse (expected for any sampler), mean nearly tied, distribution
+  better (energy score 0.76-0.78x). The verdict does not change (R1 fails).
+- TW at t4 (same grid): pixels above 40/255 0 / 0 / 0 / 6 (ES 30 / 44 / 25 / 22, real 82 / 57 / 158 / 70); mean
+  brightness 0.03-0.30 of 255 (ES 0.68-1.34, real 1.43-4.63). TW's predictions are nearly black at t4 in all four clips
+  (clip 4 keeps a faint smudge; 0 of 4 on R4); ES's dots lie near the digits' places, without their shapes.
+- How far both are from what the data allow (bench/shift_ref.py, ~07:35 UTC). The bench's motion is
+  deterministic (cocogoat.data.video.colored_moving_mnist: constant speed, elastic bounces, positions rounded to
+  whole pixels), so a perfect predictor is unsure only of sub-pixel position (and of strokes hidden where the
+  digits overlap). On the same 40 held-out clips
+  (copy-last-frame reproduced exactly: 0.365 ... 1.594), the true future frames shifted by 1 px score a latent MSE
+  of 0.062-0.069 and by 2 px 0.20-0.22, at every horizon. TW at 6000: 0.195 / 0.557 / 0.716 at t1 / t4 / t8, the
+  size of a 2-px miss at t1 and far beyond it later. With no memorisation (training / held-out 0.98) and both
+  arms still improving when the learning rate reached its floor (cosine 2e-4 -> 5e-5 over the 6000 steps; TW t4
+  0.614 / 0.570 / 0.557 at 2000 / 4000 / 6000), the world model looks under-trained on this bench, whichever
+  loss. ES and TW learned nearly the same mean; the loss decides only how the rest is shown (MSE: the average,
+  which this VAE decodes as fading; energy score: calibrated noise, decoded as dots). Not yet tested by training
+  longer or harder.

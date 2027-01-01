@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~07:15 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~07:45 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -438,6 +438,24 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   / 1.26, D5 0.227; TW fails, D5 0.673). TW = M0 bit for bit at all 61 evaluations; no memorisation (0.98 both).
   Not ported. For E5b's factor rule ES's R4 count is 1; where ES = 2 would change a verdict, report both. ESG
   started 07:05:39 (MS at step 3500, MSG 2800 at 07:10).
+  CORRECTION ~07:40 UTC (user asked whether MSE beat ES): R2's 1.15x threshold is below the 1.25x that a perfect
+  4-member ensemble scores (truth and members exchangeable: ensemble-mean MSE = (1 + 1/K) x the conditional
+  mean's). Corrected for ensemble size (ens_mean_wm - ens_spread / 4), ES is 1.02-1.06x TW's at t1..t8; its
+  spread is 0.96-1.03x TW's MSE (nearly calibrated). E5's verdict unchanged (R1 fails).
+  R2 AMENDED for E5b and E5c, ~07:40 UTC, before any E5b or E5c result was read (only their step counts had been
+  seen): R2 now reads the corrected mean, (ens_mean_wm - ens_spread / 4) <= 1.15x TW's ens_mean_wm at t1 and t4,
+  and the original R2 is reported beside it ($S/e5/readings.py prints both and uses the amended one in the
+  verdicts). Everything else in E5b/E5c unchanged.
+  UNDER-TRAINING (~07:35 UTC; evidence.md "E5", bench/shift_ref.py): the bench's dynamics are deterministic
+  (constant speed, elastic bounces); true future frames shifted 1 px score latent MSE 0.062-0.069, 2 px 0.20-0.22
+  at every horizon; TW scores 0.195 / 0.557 / 0.716 at t1 / t4 / t8, does not memorise, and was still improving
+  when its lr reached the floor (cosine 2e-4 -> 5e-5 over the 6000 steps). ES learned nearly the same mean. So the
+  world model looks under-trained on this bench whichever loss; the loss only sets how the rest is shown. Proposed
+  E6 (readings to be fixed before any run): can it learn the dynamics? O16 (MSE on 16 training clips, 3000 steps:
+  can it fit them, toward the 1-px figure?), LR5 (full data, lr x5, 6000 steps: lr-limited?), L3 (full data,
+  18000 steps at a third of the pace: step-limited?). MSE costs ~1.3 s per step on 1 thread: ~1.1 h, ~2.2 h,
+  ~6.5 h. LR5 needs a new bench option (--lr_mult) and a check that the default path is unchanged. Asked the user
+  (~07:45) whether E6 goes ahead of E5c.
 
 ## Decoder experiments (user back ~19:20 UTC; decoder = main image-quality bottleneck, user ~19:45)
 User's side conversation ("VAE crop explanation") asked: (1) what Task 3's critics see as real and whether they
