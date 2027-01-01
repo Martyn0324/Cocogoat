@@ -24,6 +24,9 @@ all tokens, instead of the model's per-token draws: FGN-like low-dimensional noi
 the world model has no noise-conditioned norm), and "hold_scale_energy" (no random draw): per horizon, the
 energy of the single-sample prediction average-pooled at scales 1, 2, 4, 8 over that of the real frames
 (unstructured noise keeps ~1 at scale 1 and drops at coarse scales). --init_ckpt also takes a --save file.
+E5c options: --loss haar (cocogoat.losses.haar_crps: multiscale_crps's cell averages plus, at each scale, the
+three differences between half-size sub-cells, which see edges and orientation) and --samples M (rollouts per
+context for the distributional losses; default 2).
 --ckpt_every N saves a resume checkpoint (model, optimiser, random state, logged rows) next to --out every N steps;
 a run whose checkpoint exists continues from it, exactly as if uninterrupted (its other options must match).
 --stop_at S stops after the checkpoint at step S.
@@ -46,7 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import t5_rehearsal as R  # noqa: E402
 import cocogoat.tasks.task5_world_gan as t5  # noqa: E402
 from cocogoat.data.video import ClipBank, LatentClipBank  # noqa: E402
-from cocogoat.losses import energy_score, multiscale_crps  # noqa: E402
+from cocogoat.losses import energy_score, haar_crps, multiscale_crps  # noqa: E402
 from cocogoat.models.vae import load_vae  # noqa: E402
 from cocogoat.models.world import WorldModel  # noqa: E402
 from cocogoat.tasks.task4_hires import perturb  # noqa: E402
@@ -75,9 +78,10 @@ def main():
                     help="also evaluate on the first frames of this many TRAINING clips (train_* keys: the gap "
                          "to the held-out clips shows memorisation)")
     ap.add_argument("--save", default=None, help="save the final world model's state_dict here")
-    ap.add_argument("--loss", choices=("mse", "energy", "mscrps"), default="mse",
-                    help="energy: energy score over two rollouts per context (same inputs, different model noise); "
-                         "mscrps: multi-scale CRPS over the same two rollouts")
+    ap.add_argument("--loss", choices=("mse", "energy", "mscrps", "haar"), default="mse",
+                    help="energy: energy score over --samples rollouts per context (same inputs, different model "
+                         "noise); mscrps: multi-scale CRPS over the same rollouts; haar: Haar CRPS over them")
+    ap.add_argument("--samples", type=int, default=2, help="rollouts per context for energy, mscrps and haar")
     ap.add_argument("--noise_share", choices=("token", "frame"), default="token",
                     help="frame: one noise vector per frame shared by all tokens (token: the model's own draws)")
     ap.add_argument("--ens", type=int, default=0,
@@ -90,6 +94,8 @@ def main():
     a = ap.parse_args()
     if a.stop_at and (not a.ckpt_every or a.stop_at % a.ckpt_every):
         ap.error("--stop_at must be a multiple of --ckpt_every")
+    if a.samples < 2:
+        ap.error("--samples must be >= 2")
     torch.set_num_threads(1)
     torch.manual_seed(0)
     args = argparse.Namespace(out=a.run, frames=a.frames, hold=a.hold, gan_hours=2.5, batch=16, vae_hours=0.5)
@@ -155,7 +161,8 @@ def main():
             if k not in ("ckpt_every", "stop_at", "out", "save")}
     if a.ckpt_every and ck_path.exists():
         ck = torch.load(ck_path, map_location="cpu", weights_only=False)
-        diff = {k: (ck["opts"].get(k), v) for k, v in same.items() if ck["opts"].get(k) != v}
+        saved = {k: ck["opts"].get(k, ap.get_default(k)) for k in same}  # an option added later: its default
+        diff = {k: (saved[k], v) for k, v in same.items() if saved[k] != v}
         if diff:
             raise SystemExit(f"{ck_path} was saved with other options (saved, now): {diff}")
         G_wm.load_state_dict(ck["G_wm"])
@@ -234,15 +241,17 @@ def main():
         z, segs = bank.sample_clips(cfg.batch, T)
         c = perturb(emb_t[segs], cfg.cond_noise)
         ctx_z = z[:, :cfg.ctx] + cfg.ctx_noise * torch.randn_like(z[:, :cfg.ctx])
-        if a.loss in ("energy", "mscrps"):  # two rollouts per context: same (perturbed) inputs, different noise
-            b = ctx_z.shape[0]
-            p2, c2 = G_wm.rollout_cached(ctx_z.repeat(2, 1, 1, 1, 1), cfg.roll, c.repeat(2, 1), return_context=True,
-                                         noise=nz(2 * b, T - 1))
-            p2, c2 = p2.float().view(2, b, *p2.shape[1:]), c2.float().view(2, b, *c2.shape[1:])
+        if a.loss in ("energy", "mscrps", "haar"):  # M rollouts per context: same (perturbed) inputs, other noise
+            b, M = ctx_z.shape[0], a.samples
+            p2, c2 = G_wm.rollout_cached(ctx_z.repeat(M, 1, 1, 1, 1), cfg.roll, c.repeat(M, 1), return_context=True,
+                                         noise=nz(M * b, T - 1))
+            p2, c2 = p2.float().view(M, b, *p2.shape[1:]), c2.float().view(M, b, *c2.shape[1:])
             if a.loss == "energy":
                 loss = energy_score(p2, z[:, cfg.ctx:], 3) + energy_score(c2, z[:, 1:cfg.ctx], 3)
-            else:
+            elif a.loss == "mscrps":
                 loss = multiscale_crps(p2, z[:, cfg.ctx:], scales) + multiscale_crps(c2, z[:, 1:cfg.ctx], scales)
+            else:
+                loss = haar_crps(p2, z[:, cfg.ctx:], scales) + haar_crps(c2, z[:, 1:cfg.ctx], scales)
         else:
             preds, ctx_preds = G_wm.rollout_cached(ctx_z, cfg.roll, c, return_context=True,
                                                    noise=nz(ctx_z.shape[0], T - 1))
