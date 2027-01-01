@@ -24,12 +24,16 @@ all tokens, instead of the model's per-token draws: FGN-like low-dimensional noi
 the world model has no noise-conditioned norm), and "hold_scale_energy" (no random draw): per horizon, the
 energy of the single-sample prediction average-pooled at scales 1, 2, 4, 8 over that of the real frames
 (unstructured noise keeps ~1 at scale 1 and drops at coarse scales). --init_ckpt also takes a --save file.
+--ckpt_every N saves a resume checkpoint (model, optimiser, random state, logged rows) next to --out every N steps;
+a run whose checkpoint exists continues from it, exactly as if uninterrupted (its other options must match).
+--stop_at S stops after the checkpoint at step S.
 
 Usage (repo root): PYTHONPATH=. python postmortem/bench/t5_mse_only.py --run DIR --mnist DIR --out FILE.json"""
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -79,7 +83,13 @@ def main():
     ap.add_argument("--ens", type=int, default=0,
                     help="every 500 steps, also roll out this many samples per held-out clip (ens_* keys: "
                          "ensemble-mean MSE, spread, energy score)")
+    ap.add_argument("--ckpt_every", type=int, default=0,
+                    help="save a resume checkpoint (<out>.resume.pt) every N steps and continue from it if it exists")
+    ap.add_argument("--stop_at", type=int, default=0,
+                    help="stop after the checkpoint at this step (needs --ckpt_every)")
     a = ap.parse_args()
+    if a.stop_at and (not a.ckpt_every or a.stop_at % a.ckpt_every):
+        ap.error("--stop_at must be a multiple of --ckpt_every")
     torch.set_num_threads(1)
     torch.manual_seed(0)
     args = argparse.Namespace(out=a.run, frames=a.frames, hold=a.hold, gan_hours=2.5, batch=16, vae_hours=0.5)
@@ -139,9 +149,22 @@ def main():
         ct = F.normalize(emb_t[torch.arange(a.train_eval)], dim=-1)
         tr_copy = [(zt[:, cfg.ctx - 1] - zt[:, cfg.ctx + k]).square().mean().item() for k in range(H)]
     opt = make_adam(G_wm.parameters(), cfg.lr[0], cfg.beta2[0], beta1=a.beta1)
-    rows, t0 = [], time.time()
-    for step in range(a.steps + 1):
-        if step % 100 == 0:
+    rows, t0, start = [], time.time(), 0
+    ck_path = Path(a.out).with_suffix(".resume.pt")
+    same = {k: v for k, v in vars(a).items()  # the options a resume must match (all but output paths and stops)
+            if k not in ("ckpt_every", "stop_at", "out", "save")}
+    if a.ckpt_every and ck_path.exists():
+        ck = torch.load(ck_path, map_location="cpu", weights_only=False)
+        diff = {k: (ck["opts"].get(k), v) for k, v in same.items() if ck["opts"].get(k) != v}
+        if diff:
+            raise SystemExit(f"{ck_path} was saved with other options (saved, now): {diff}")
+        G_wm.load_state_dict(ck["G_wm"])
+        opt.load_state_dict(ck["opt"])
+        rows, start, t0 = ck["rows"], ck["step"], time.time() - ck["sec"]
+        torch.set_rng_state(ck["rng"])  # after every setup draw: the stream continues where the saved run was
+        print(f"resumed at step {start}", flush=True)
+    for step in range(start, a.steps + 1):
+        if step % 100 == 0 and not (start and step == start):  # a resumed step was evaluated before its checkpoint
             G_wm.eval()
             with torch.no_grad():
                 preds, ctxp = G_wm.rollout_cached(zh[:, :cfg.ctx], cfg.roll, ch, return_context=True,
@@ -199,6 +222,13 @@ def main():
             if a.save:
                 torch.save(G_wm.state_dict(), a.save)
             break
+        if a.ckpt_every and step and step % a.ckpt_every == 0 and step != start:
+            torch.save({"step": step, "G_wm": G_wm.state_dict(), "opt": opt.state_dict(), "rng": torch.get_rng_state(),
+                        "rows": rows, "sec": time.time() - t0, "opts": same}, ck_path.with_suffix(".tmp"))
+            os.replace(ck_path.with_suffix(".tmp"), ck_path)  # never a half-written checkpoint
+            if a.stop_at and step >= a.stop_at:
+                print(f"stopped after the checkpoint at step {step}", flush=True)
+                return
         progress = step * a.pace
         set_optimizer_hparams(opt, lr=cosine_interp(*cfg.lr, progress), beta2=cosine_interp(*cfg.beta2, progress))
         z, segs = bank.sample_clips(cfg.batch, T)

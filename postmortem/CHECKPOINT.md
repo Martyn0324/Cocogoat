@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~01:55 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~03:15 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -105,7 +105,11 @@ escapes); the rest are unused imports in older code, left alone.
 Full suite after 2e1bc7f: 74 passed (203 s, OMP_NUM_THREADS=1); after 9357f6c: 79 passed. Run tests with
 OMP_NUM_THREADS=1 while benches run: with default threads one smoke test took 155 s instead of 12 s.
 
-## Running jobs ($S = /tmp/claude-0/s/896917236125/scratchpad; the scratchpad survived two worker restarts)
+## Running jobs ($S = /tmp/claude-0/s/896917236125/scratchpad; the scratchpad survived three worker restarts)
+Third restart 2027-01-01 ~02:51 UTC killed every job (details in the E5/E5b block below). For the jobs running
+now, after a restart run `cd $S && setsid nohup ./relaunch2.sh > relaunch2.log 2>&1 < /dev/null &`: it restarts
+$S/dec/orch.sh (F1, F2) and $S/e5r/orch.sh (E5, E5b); every arm resumes from its checkpoint. relaunch.sh (below)
+is for the older arms, all finished.
 Second restart ~17:03 UTC killed every job. L_lat was restarted by hand at 17:05 (resumed at step 1501); S_res
 was lost at step 1000 (decided from that point, not rerun: see evidence "SR up-sampler A/B"). relaunch.sh now
 also restarts the Task 5 rehearsal (t5r) and is otherwise safe to rerun (every arm checks its done marker).
@@ -389,7 +393,18 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   vs multi-scale 0.65-0.79 and energy score 0.65-0.73 (2 samples); with 8 samples (seed 0) 0.81-0.83 for all.
   Planned E5c (not implemented yet; readings to be fixed before any E5c run): Haar CRPS on the latent frames
   (cocogoat.losses, tested; bench --loss haar) and 4 samples per context instead of 2 (bench --samples), as slots
-  free after E5b (~08:30 on).
+  free after E5b (~09:00 on).
+  RESTART 2027-01-01 ~02:51 UTC: every job died. F1 and F2 resumed from their resume.pt (dec/orch.sh, 02:53-02:54;
+  F1 at step 1001, F2 at 2501). ES (reached step 1700) and TW (2300) had no checkpoint, so the bench gained
+  --ckpt_every N / --stop_at S (resume checkpoint <out>.resume.pt: model, optimiser, random state, logged rows; a
+  resume must match the training options). Check (40 clips, --loss mscrps --noise_share frame, --ens 2
+  --train_eval 4 --horizon 8): stopped at 100 and resumed = uninterrupted on every logged value at steps 0, 100,
+  200; a checkpoint with a changed --steps was refused. $S/e5r/orch.sh (replaces e5/orch.sh and e5b/orch.sh) restarted
+  TW at 03:05:29 and ES at 03:07:29 from scratch with --ckpt_every 500 and starts MS, MSG, ESG as slots free (at
+  most 4 heavy jobs, RSS under 10000 MiB before a launch; post-hoc evaluation of each --save file into
+  $S/e5b/post_<arm>.json). The killed runs' outputs are in $S/e5/killed/: the restarted runs must reproduce their
+  rows exactly (TW to step 2300, ES to 1700), which checks that saving checkpoints leaves the run unchanged.
+  ETAs: F2 ~04:45, TW ~05:35, ES ~07:25, MS ~09:00, MSG ~09:50, ESG ~11:40, F1 ~12:30 (UTC).
 
 ## Decoder experiments (user back ~19:20 UTC; decoder = main image-quality bottleneck, user ~19:45)
 User's side conversation ("VAE crop explanation") asked: (1) what Task 3's critics see as real and whether they
@@ -477,11 +492,10 @@ restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced a
   compare the source's shape or mtime.
 
 ## Next steps
-1. When results land, fill the "running" items in postmortem.md: the Task 5 cap A/B (~00:30 UTC; root cause 10,
-   draft in $S/t5r_drafts.md; visual check of its final rollout and image grids, remembering the VAE confound),
-   E3 (F1/F2, ~07:00-10:00 UTC; Task 3 root cause 2 (g)) and E4 (M0 ~01:50, then the post-hoc A/B fading, then
-   M9 ~04:30; Task 5 root cause 10). (Done: pan proxy, L_hold vs L_def, L_lat, V_crop32, seams A/B, Task 1
-   C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res, E1, E2.)
+1. When results land, fill the "running" items in postmortem.md: E5 (TW ~05:35, ES ~07:25: $S/e5/readings.py e5,
+   post-hoc R5/D5, comparison with $S/e5/killed/ via $S/e5r/compare.py), E5b (~09:00-11:40; Task 5 root cause
+   10) and E3 (F2 ~04:45, F1 ~12:30; Task 3 root cause 2 (g)). (Done: pan proxy, L_hold vs L_def, L_lat,
+   V_crop32, seams A/B, Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res, E1, E2, the cap A/B, E4.)
 2. Optional benches (CPU-cheap first): SR with a 1x1 conv before the last pixel shuffle (sr_bench; -24% SR
    FLOPs, quality unknown).
 3. Full pytest before the final commit.
