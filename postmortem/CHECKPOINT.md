@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~11:16 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~11:20 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -474,6 +474,10 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   Memory: MS4 holds ~3.7 GiB (4 samples), and F1 / F3, MS4, HA and ESG total ~11.4 GiB of 13.35: the check runs
   after ESG and its post-hoc evaluation end (~11:00); O16 then starts when RSS < 10000 MiB with no HOLD and F3 not
   pending; LR5 when another slot frees.
+  E6 CHECK PASSED 11:20 UTC: TW's options with --lr_mult left at 1, stopped at step 200, reproduced TW.json's rows
+  at steps 0 / 100 / 200 (every key but "sec": "mismatches []"); the 1-step smoke with --lr_mult 5 printed "lr
+  schedule 0.001 -> 0.00025" and ended rc 0. O16 started 11:20 (pid 20243; 3000 steps, ~2-2.5 h with 4 heavy
+  jobs); LR5 starts when the next slot frees (HA ends ~13:35). Outputs $S/e6/<name>.json / .txt / .pt.
   GPU A/B (user ~07:50: "I think ES was doing better than TW there... we'd need to do it in Colab, at least using
   a Tesla T4 GPU"; asked for a notebook, supersedes the E6 question): notebooks/06_world_model_loss_ab.ipynb (+
   .md). TW and ES at 6000 steps (the CPU schedule) and 30000 (5x longer), same bench with --device cuda, same VAE
