@@ -28,6 +28,7 @@ E5c options: --loss haar (cocogoat.losses.haar_crps: multiscale_crps's cell aver
 three differences between half-size sub-cells, which see edges and orientation) and --samples M (rollouts per
 context for the distributional losses; default 2).
 --device cuda runs it on a GPU (notebooks/06_world_model_loss_ab.ipynb); the default, cpu, is the CPU runs' path.
+E6 option: --lr_mult F (both ends of the stage's lr schedule times F; default 1 = unchanged: is the run lr-limited?).
 Stroke overlap (logged from 2027-01-01 ~07:45 UTC; no random draw, so the training stream is unchanged): at t1, t4 and
 the last horizon, the decoded prediction's ink (pixels whose brightest channel exceeds 0.25: every digit has one
 channel at full intensity) against the decoded real frame's, with 1 px of tolerance: precision = predicted ink within
@@ -97,6 +98,7 @@ def main():
     ap.add_argument("--ckpt_every", type=int, default=0,
                     help="save a resume checkpoint (<out>.resume.pt) every N steps and continue from it if it exists")
     ap.add_argument("--device", default="cpu", help="cpu (the CPU benches) or cuda")
+    ap.add_argument("--lr_mult", type=float, default=1.0, help="E6: both ends of the lr schedule times this factor")
     ap.add_argument("--stop_at", type=int, default=0,
                     help="stop after the checkpoint at this step (needs --ckpt_every)")
     a = ap.parse_args()
@@ -108,6 +110,9 @@ def main():
     torch.manual_seed(0)
     args = argparse.Namespace(out=a.run, frames=a.frames, hold=a.hold, gan_hours=2.5, batch=16, vae_hours=0.5)
     cfg = R.rehearsal_config(args)
+    if a.lr_mult != 1.0:
+        cfg.lr = tuple(x * a.lr_mult for x in cfg.lr)
+        print(f"--lr_mult {a.lr_mult:g}: lr schedule {cfg.lr[0]:.3g} -> {cfg.lr[1]:.3g}", flush=True)
     low, seg, _, _, emb, _ = R.make_data(a.mnist, a.train_clips, a.hold, a.frames)
     dev = torch.device(a.device)
     vae = load_vae(Path(a.run) / "vae" / "vae.pt", dev).requires_grad_(False).eval()

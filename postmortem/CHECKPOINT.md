@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~09:40 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~09:45 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -456,6 +456,24 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   18000 steps at a third of the pace: step-limited?). MSE costs ~1.3 s per step on 1 thread: ~1.1 h, ~2.2 h,
   ~6.5 h. LR5 needs a new bench option (--lr_mult) and a check that the default path is unchanged. Asked the user
   (~07:45) whether E6 goes ahead of E5c.
+  E6 READINGS, fixed 2027-01-01 ~09:45 UTC before any E6 run (L3 dropped: notebook 06's 30000-step GPU arm tests
+  steps; MSE loss and TW's options otherwise; read at each run's final evaluation):
+    O16 (--train_clips 16 --train_eval 16 --steps 3000 --pace 3.333e-4: lr and beta2 schedules over its 3000
+    steps): single-sample MSE on its 16 training clips at t1 and t4. Fits if <= 0.10 at both (true frames
+    shifted 1 px: 0.062-0.069; copy on TW's 40 training clips 0.40 / 1.18); does not fit if t4 >= 0.36 (0.8x
+    TW's training-clip MSE at t4 at step 6000, 0.447); otherwise partial. Fits -> this model can learn the motion
+    of a few clips, so the full-data shortfall is data, steps or generalisation (the GPU runs test steps). Does
+    not fit -> an optimisation or architecture limit comes first (candidates: lr, context and conditioning noise,
+    time positions), before more GPU time. Partial -> both.
+    LR5 (--lr_mult 5: lr 1e-3 -> 2.5e-4; 6000 steps at TW's pace): held-out single-sample MSE at t1 and t4 against
+    TW's at step 6000 (0.195 / 0.557). lr-limited if <= 0.8x at both; too high if any logged value is non-finite
+    or >= 1.1x at t1 or t4; otherwise no clear effect. Reported beside: train / held-out at t4 (TW 0.80), fade,
+    stroke F1.
+  Bench change: --lr_mult (default 1: the new lines are skipped). Check before any E6 run: TW's options stopped
+  at step 200 must reproduce TW.json at steps 0 / 100 / 200, plus a 1-step lr x5 smoke ($S/e5r/compat_lr/run.sh).
+  Memory: MS4 holds ~3.7 GiB (4 samples), and F1 / F3, MS4, HA and ESG total ~11.4 GiB of 13.35: the check runs
+  after ESG and its post-hoc evaluation end (~11:00); O16 then starts when RSS < 10000 MiB with no HOLD and F3 not
+  pending; LR5 when another slot frees.
   GPU A/B (user ~07:50: "I think ES was doing better than TW there... we'd need to do it in Colab, at least using
   a Tesla T4 GPU"; asked for a notebook, supersedes the E6 question): notebooks/06_world_model_loss_ab.ipynb (+
   .md). TW and ES at 6000 steps (the CPU schedule) and 30000 (5x longer), same bench with --device cuda, same VAE
