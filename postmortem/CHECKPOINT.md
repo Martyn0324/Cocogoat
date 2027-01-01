@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~19:38 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~19:44 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -835,6 +835,13 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   If U1 shrinks and A1 helps: the ramp (dec_adv from 0 up over the run) is the next test; otherwise the ramp's
   premises fail on this bench's budget (they may still hold closer to convergence, which the bench does not
   reach: FD ~1300 against the decoder's 209).
+  U1 AT STEP 2500 (19:43 UTC; $S/dec/decswap/u1_s2500.txt / .json): F3's step-2500 generator, seed 0: D0
+  1688.0, D_F1 1901.6 -> dFD +213.6 (1.127x); seed 1: 1712.9 / 1917.6 -> +204.8; e = 8.8, 3e = 26.5. So at
+  step 4000: shrinks needs dFD <= 170.9; grows needs >= 256.3. Beside (seen): D_F1's extra FD on the step-4000
+  generators L_hold / F2 / F1 is +257.0 / +206.9 / +257.6 (their FD with D0 1268.9 / 1348.3 / 1312.7). U1 at
+  3000 / 3500 comes with the snapshots (decswap_snap.py now also decodes F3's generator with D_F1); 4000, A1 and
+  the fixed-D_F3 comparison: u1_final.py via $S/dec/decswap/chain2.sh after the full swap. Watcher
+  $S/e6/wait13.sh (F3's end wakes once, when u1_final.txt is written).
  (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
   gives readable results from "Run all"). Done ~17:33 UTC, not yet run on a GPU:
   - ARMS = TW, ES, HA ('--loss haar', the CPU run's options); MS stays optional. READINGS FOR HA, fixed ~17:18 UTC
