@@ -913,3 +913,30 @@ points had to be checked before reading E5. All runs: CPU, 1 thread, seconds to 
   Its spread is 0.68 / 0.73 / 0.80x its corrected mean's error (under-dispersed; MS 0.96-1.01x). No
   memorisation (0.96). Stroke F1 (information) 0.43 / 0.16 / 0.10, ink ratio 0.87 / 0.79 / 0.76: below MS at
   every horizon. Noise factor on D5 so far: MSG / MS = 2.68x (the "worsens" side); ESG against ES decides it.
+- ESG (`--loss energy --noise_share frame`: ES with one noise vector per frame, shared by all tokens; ended 11:09
+  UTC, post hoc 11:12). Verdict by the fixed rule: restores energy with unstructured noise. R1 passes in the run's
+  own evaluation at step 6000 (1.18 / 0.94 / 0.74) but not in the post-hoc evaluation of the same weights on the
+  same clips with another noise draw (1.06 / 0.57 / 0.63; not a reading: with that draw's values the verdict would
+  be "fails"). R1b passes (1.01 / 1.03 / 1.06; post hoc 1.00 / 1.06 / 1.07). R2 (amended) passes (corrected mean
+  1.09x / 1.04x TW's at t1 / t4). R3 passes (energy score 0.78-0.80x TW's, 1.00-1.04x ES's). R4 1 of 4 (my count
+  on e5b/ESG_rollout_06000.png, row 3 against row 2: clip 4 one short diagonal stroke near the real 4; clip 1 four
+  or five scattered faint dots, 2 if they count: same verdict; clips 2 and 3 show nothing from t3 on; clip 4 ends
+  at t8 in stacked horizontal bars). R5 fails by the widest margin of any arm: scale energy at t4 1.06 / 1.56 /
+  2.91 / 17.3 at pooling 1 / 2 / 4 / 8, D5 2.853. Spread 1.06 / 0.96 / 0.97x its corrected mean's error; no
+  memorisation (training / held-out t1 0.99). Stroke F1 (information, post hoc) 0.46 / 0.19 / 0.13, ink ratio
+  0.97 / 0.50 / 0.56.
+- E5b factor effects by the fixed rule (D5, post hoc; `$S/e5/readings.py e5b ES=1 MS=3 MSG=1 ESG=1`, the same
+  with ESG=2): the loss (multi-scale CRPS against the energy score): MS / ES 0.84x, MSG / ESG 0.18x -> no clear
+  effect (the rule needs both pairs below 0.75x). The noise (one vector per frame against per token): ESG / ES
+  12.5x, MSG / MS 2.68x -> worsens structure (predicted: uncertain). My reading, not tested: a shared noise
+  vector gives the model a cheap way to make its samples differ, a shift of the whole frame's latents; the energy
+  score sees only distances between whole latents and cannot tell at which scale the spread sits, so nothing
+  stops it (17x the real frame-wide energy); the multi-scale CRPS also scores the pooled averages and holds it to
+  1.67x. Task 5's world model draws its noise per token (`cocogoat/models/world.py`, `forward`: one normal draw
+  per batch item, frame, token and noise channel), the setting that worked here: nothing to change.
+- How stable the brightness reading is (information): the run's own evaluation at step 6000 and the post-hoc
+  evaluation (same weights and clips, another noise draw) agree within 0.002 for TW and 0.06 for ES, within 0.17
+  for MS (post hoc higher: 1.21 / 1.13 / 0.84), and differ by up to 0.33 for MSG (1.02 / 1.12 / 1.19 against
+  0.98 / 0.88 / 0.87) and 0.36 for ESG (t4 0.94 against 0.57): with shared noise the brightness rides on
+  frame-wide offsets that change from draw to draw. The latent energy ratio (R1b) agrees within 0.035 for every
+  arm.

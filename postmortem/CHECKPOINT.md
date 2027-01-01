@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~09:40 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~11:16 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -513,6 +513,15 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   1.03-1.10x MS); R4 1 (2 if clip 4's smear counts: same verdict); R5 fails (pool 8: 1.67), D5 0.511; spread
   0.68-0.80x its error. Stroke F1 0.43 / 0.16 / 0.10. Noise factor: MSG/MS 2.68x; ESG (~11:00) decides. MS4
   took MSG's slot at 09:23 (current bench). MS stays the recommended wm_score value.
+  E5b ESG RESULT (ended 11:09, post hoc 11:12; readings.py e5b ES=1 MS=3 MSG=1 ESG=1, and ESG=2: same):
+  restores energy with unstructured noise. R1 1.18 / 0.94 / 0.74 in-run (post-hoc draw 1.06 / 0.57 / 0.63: would
+  fail; information only); R1b 1.01 / 1.03 / 1.06; R2 amended 1.09x / 1.04x; R3 0.78-0.80x TW; R4 1 (clip 4 a
+  diagonal stroke; 2 if clip 1's scattered dots count); R5 fails worst of all arms (pool 8: 17.3), D5 2.853.
+  FACTORS (E5b, final): loss no clear effect (MS/ES 0.84, MSG/ESG 0.18); noise (shared per frame) worsens
+  structure (ESG/ES 12.5, MSG/MS 2.68). Task 5 draws noise per token already (world.py forward): no change.
+  Brightness differs between in-run and post-hoc draws by up to 0.33-0.36 for the shared-noise arms (TW 0.002,
+  ES 0.06, MS 0.17); R1b within 0.035 for all. Recorded in evidence.md ("ESG", factor effects, stability) and
+  postmortem.md (Task 5 root cause 10, "Tried, worse"). E5b complete.
   Consequence (E5's rule; E5b's verdicts are "as E5's"): an opt-in two-sample score anchor for Task 5's
   world-GAN stage (Task5Config.wm_score, default "mse" = the current loss bit for bit), untested with the
   critics, recommended for a Colab A/B; MS's loss (mscrps) as the recommended value unless MSG/HA/MS4 beat it
@@ -647,8 +656,9 @@ restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced a
   compare the source's shape or mtime.
 
 ## Next steps
-1. When results land, fill the "running" items in postmortem.md: E5b (MS ~08:55, MSG ~09:20, ESG ~11:00:
-   $S/e5/readings.py e5b ES=1 MS=n ...; Task 5 root cause 10), E5c (HA, MS4 after them), E3 (F2 done,
+1. When results land, fill the "running" items in postmortem.md: E5b done (MS, MSG, ESG; Task 5 root cause
+   10), E5c (HA ~13:35, MS4 ~14:00: $S/e5/readings.py e5c MS=3 HA=n MS4=n), E6 (O16, LR5: readings fixed in
+   "E6 READINGS"), E3 (F2 done,
    inconclusive; F1 ~11:40 after the OOM restart, then F3 ~22:00; Task 3 root cause 2 (g)). GPU A/B: the user
    runs notebook 06; read its report against the readings fixed above (C1-C5). (Done: pan proxy, L_hold vs L_def, L_lat,
    V_crop32, seams A/B, Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res, E1, E2, the cap A/B, E4,
