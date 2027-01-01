@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~04:34 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~04:45 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -407,7 +407,13 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   ETAs: F2 ~04:45, TW ~05:35, ES ~07:25, MS ~09:00, MSG ~09:50, ESG ~11:40, F1 ~12:30 (UTC).
   Seen by 04:31: the restarted TW and ES reproduce the killed runs' rows exactly (TW steps 0-2300, ES 0-1700;
   e5r/checks.log, last written 04:16), so saving checkpoints leaves a run unchanged. F2 ended at 04:31 (step
-  4000; E3 reading below and in evidence.md: inconclusive); compat_check.sh started at 04:31.
+  4000; E3 reading below and in evidence.md: inconclusive); compat_check.sh started at 04:31 and passed at 04:44
+  (e5r/compat.log): (a) A's configuration (--loss mscrps --noise_share frame, default --samples 2) reproduces its
+  200-step run made before the E5c options exactly (steps 0, 100, 200; the energy branch shares the changed
+  rollout code and its loss call is unchanged); (b) a checkpoint saved by the code before the change (step 100)
+  resumes and reproduces the same rows; (c) a 20-step --loss haar --samples 3 run ends without error (it
+  evaluates only at step 0, so its loss values were not read; HA's step-100 evaluation is the first). HOLD
+  removed 04:44:04; MS started 04:44:11.
   E5c, readings fixed 2027-01-01 ~03:18 UTC (the commit that adds this text), before any E5c run. Seen so far:
   only in-run lines of the killed ES (to step 1700: latent energy 0.97-1.05, ensemble spread 0.25 at t1 and 0.80
   at t8, decoded brightness 0.22-0.62) and TW (to 2300: energy 0.22-0.72, brightness 0.02-0.32); no E5b output.
