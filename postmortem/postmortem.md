@@ -62,6 +62,10 @@ The raw numbers behind it are in `evidence.md`, and the CPU benches that produce
    `OVERRIDE = '{"vae_stage": {"vae_profile_steps": 20}}'` writes GPU profiles of the VAE's steps without and
    with the critic (`profile_critic_off.txt`, `profile_critic_on.txt` in the VAE folder), to explain why its
    critic steps run slow (Task 5 review, "Image quality" item 2).
+   World model: on the CPU rehearsal it did not learn the digits' motion (Task 5 root cause 10), so read its
+   curves in `worldgan/metrics.jsonl` against the new baselines: it has learned motion only where
+   `wm_latent_mse` is below `shrunk_copy_latent_mse` with `wm_latent_energy` near 1 (energy near 0 = fading to
+   the mean). Keep `wm_adv_cap` off (tested, not adopted).
    For steps 2 and 3: a VAE stage that you already started in the new folder with the old code no longer fits the
    new decoder, nor the crop-size critic. It is archived (`vae/ckpt/incompatible_*.pt`) and the stage
    starts over; it no longer crashes. To continue it with the old settings instead, pass this override:
