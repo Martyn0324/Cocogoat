@@ -601,6 +601,16 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   arguments): FD 1.16x F2's at step 4000 (1551 / 1337). Precision 0.085 vs L_hold's 0.137 (F2 0.131); recall
   0.003 vs 0.022 (F2 0.0035; small counts). So the decoder was not degraded as a reconstructor, yet samples
   decoded by it got worse as the run went on (FD ratio 1.02x at step 500, 1.10x at 2000, 1.18x-1.24x from 2500).
+  - Post hoc, the user's question (is F1's higher FD a "false positive" from samples more diverse than the
+    reals?), reading fixed before computing it (CHECKPOINT.md "E3 POST HOC, FD SPLIT"): 2000 EMA samples of each
+    run from its final weights, the same latent draws for all three, each decoded by its own decoder, against the
+    2000 held-out reals (ResNet-18 features at 64 px, as the bench). FD = mean term + covariance term:
+    L_hold 1268.9 = 659.9 + 609.0; F1 1570.3 = 837.0 + 733.3; F2 1348.3 = 684.9 + 663.4 (logged 1250.7 / 1551.0
+    / 1336.6: another draw). Spread of the fakes' features, total variance over the reals': L_hold 1.098, F1
+    1.082, F2 1.005. Precision / recall (k = 3): 0.129 / 0.0160, 0.087 / 0.0035, 0.148 / 0.0040. The
+    over-dispersion explanation is contradicted: F1's samples are a little less spread than L_hold's and cover
+    fewer real images (recall 0.22x). 59% of F1's excess FD (+177.1 of +301.4) is the mean term: its samples'
+    average features moved away from the reals'.
   F1 resumed twice from its checkpoints (container restart: at step 1001; OOM kill at 07:47, my error: at step
   2501). The checkpoint restores the generator, EMA, critics, decoder, all optimisers and torch's random state
   (the bench's only random source; not checked bit for bit on this bench); the FD ratio shows no jump at

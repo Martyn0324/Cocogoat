@@ -309,7 +309,11 @@ noise only: one training run per arm).
    control's at step 4000, up from 1.02x at step 500 and 1.18x-1.24x over the last four evaluations (1.16x the
    frozen-decoder arm's), while its decoder reconstructs held-out images better than the frozen one
    (reconstruction FD 209 -> 155, PSNR +1.2 dB). The decoder was not degraded as a reconstructor, yet the samples
-   it decodes got worse: keeping the reconstructions intact is not enough. Not adopted. Whether the decoder's
+   it decodes got worse: keeping the reconstructions intact is not enough. Not adopted. The higher FD is not a
+   side effect of more diverse samples (checked at the user's request, with a reading fixed first): F1's samples
+   are slightly less spread in feature space than the control's (total variance 1.08x the reals' against 1.10x),
+   cover fewer real images (recall 0.0035 against 0.016) and pass as real less often (precision 0.087 against
+   0.129); 59% of the FD gap is a shift of their average features away from the real images'. Whether the decoder's
    adversarial gradient or its moving during the stage is to blame is what the anchor-only control F3 tests
    (*running*, CPU bench, ~22:00 UTC).
 

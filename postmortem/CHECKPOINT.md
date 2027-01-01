@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~17:14 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~17:20 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -735,6 +735,15 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
     and F1's recall is not below L_hold's; contradicted if F1's tr(Sigma_f) <= L_hold's, or its recall is <= half
     of L_hold's; otherwise unclear. Also reported: which term (M or C) carries F1's FD excess over L_hold.
   Prediction: contradicted (recall, the diversity side of precision / recall, is lower in the logged rows).
+  RESULT (~17:20 UTC; $S/dec/fdsplit/out.txt, fdsplit.json; held-out features equal the bench's cache bit for
+  bit): FD, mean term + covariance term, spread tr(Sigma_f) / tr(Sigma_r), precision, recall:
+    L_hold 1268.9 (logged 1250.7) = 659.9 + 609.0, spread 1.098, precision 0.129, recall 0.0160;
+    F1 1570.3 (logged 1551.0) = 837.0 + 733.3, spread 1.082, precision 0.087, recall 0.0035;
+    F2 1348.3 (logged 1336.6) = 684.9 + 663.4, spread 1.005, precision 0.148, recall 0.0040.
+  -> CONTRADICTED on both counts: F1's spread is below L_hold's (1.082 vs 1.098 of the reals'), and its recall is
+  0.22x L_hold's. F1's FD excess over L_hold (+301.4) is 59% mean term (+177.1: its samples' average features
+  moved away from the reals') and 41% covariance term (+124.3). Mean pairwise feature distance over the reals':
+  L_hold 1.047, F1 1.038, F2 1.000. Recorded: evidence.md (E3, after the F1 paragraph), postmortem.md (g).
   F1 interim at 07:10 (not a reading; the rule is read at step 4000): FD 1.019 / 1.023 / 1.051 / 1.097 / 1.185x
   L_hold's at steps 500-2500 (fd_dec 1481 vs 1168 at 2500), while fd_rec falls 209.1 -> 170.8 and psnr_rec rises
   22.28 -> 23.19 dB; image critic gap 2.38 vs 1.38. F2 was at 1.048x at 2000 and 1.032x at 3000.
