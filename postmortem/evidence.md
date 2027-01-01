@@ -1041,3 +1041,19 @@ printed the multiplied schedule (checked 11:20 UTC).
     copying the last frame from step ~1500 on at t8: copy 1.594): with 16 clips it memorises instead of
     generalising, as expected; not a reading.
   - Training-clip copy baseline (16 clips): 0.446 / 1.298 at t1 / t4; the model reaches 0.39x / 0.24x of it.
+- O16L5 (O16's options with `--lr_mult 5`: lr 1e-3 -> 2.5e-4 over the 3000 steps, the same clips, seed and random
+  draws; readings fixed ~12:29 UTC before it started, CHECKPOINT.md "E6 FOLLOW-UP O16L5"; ended 14:06 UTC, 66
+  min). Readings: training-clip single-sample MSE at step 3000 t1 0.025, t4 0.030 (t8 0.059): (a) fits (<= 0.10
+  at both); (b) 0.14x / 0.094x O16's -> lr-limited on 16 clips (<= 0.8x at both; no logged value non-finite,
+  none >= 1.1x O16's). Consequence as fixed: this model can learn the motion of 16 clips, and the default lr is
+  too low for it here (LR5 says whether that carries to the full data). My prediction (lr-limited, still
+  partial) was wrong on "partial".
+  - Closer than a 1 px shift: 0.025 / 0.030 against true frames shifted by 1 px, 0.062-0.069 (held-out clips).
+    On its training clips it keeps the real frames' brightness (0.96 / 0.99 / 1.01 at t1 / t4 / t8; O16 0.53 /
+    0.28 / 0.23): where the model has learned the motion, the MSE loss does not fade it.
+  - Trajectory, training clips t1 / t4: 0.187 / 0.382 at step 500 (O16 0.275 / 0.597), 0.109 / 0.193 at 1000,
+    0.069 / 0.098 at 1500, 0.043 / 0.057 at 2000, 0.031 / 0.038 at 2500: at step 1000 it already beats O16's
+    final values.
+  - Held-out (not a reading): 0.555 / 1.922 / 2.823 at t1 / t4 / t8 at step 3000, worse than copying the last
+    frame (0.365 / 1.253 / 1.594) at every horizon from step 1000 on (at step 500 only at t8); brightness 0.20 /
+    0.07 / 0.07. It memorises 16 clips faster than O16 did, as expected.

@@ -550,6 +550,14 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
      floor (cosine 2e-4 -> 5e-5 over the 6000 steps). The energy-score model learned nearly the same mean, so the
      loss decides only how the model shows what it has not learned: MSE averages it (this VAE decodes the
      average as fading), the energy score samples it (calibrated noise, decoded as dots).
+   - *Tested on the same bench (E6, readings fixed before each run; evidence.md, "E6"): can this world model
+     learn the motion at all?* On 16 training clips for 3,000 steps at the default learning rate (cosine 2e-4 ->
+     5e-5) it does not fit them: latent MSE on its own clips 0.176 / 0.318 at t+1 / t+4, worse at t+4 than the
+     real frames shifted by 2 px (0.20-0.22), and its predictions fade even there. With the learning rate 5x
+     higher (1e-3 -> 2.5e-4) and nothing else changed, it fits them: 0.025 / 0.030, closer than a 1 px shift
+     (0.062-0.069), at the real frames' brightness (0.96-1.01). The architecture can represent this motion; at
+     the default rate it learns it too slowly, an optimisation limit. Whether the higher rate also helps on the
+     full training set, where fitting is not enough (LR5: 360 clips, 6,000 steps): *running*, ~17:00 UTC.
    - *Candidate fix, passes its rules on the CPU bench: multi-scale CRPS* (E5b's MS, criteria fixed before the
      run, R2 amended before any E5b result; evidence.md, "E5b"). The same two-sample rollout, scored by the CRPS
      of every latent value at four scales (the 8x8 latent grid average-pooled by 1, 2, 4 and 8), keeps the

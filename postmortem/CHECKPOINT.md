@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~13:27 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~14:07 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -512,6 +512,12 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   not what stops it fitting 16 clips. Prediction: lr-limited, still partial (t1 > 0.10); risk of instability at
   1e-3 with Adam beta1 0. Launcher $S/e6/e6b.sh: starts when fewer than 4 heavy jobs run (HA ends ~13:35), RSS
   < 10000 MiB, no e5r/HOLD; outputs $S/e6/O16L5.json / .txt / .pt; ~70 min.
+  O16L5 RESULT (ended 14:06 UTC): training-clip MSE at 3000 t1 0.025, t4 0.030 -> FITS and LR-LIMITED (0.14x /
+  0.094x O16's; nothing non-finite). Below the 1 px shift (0.062-0.069); training-clip brightness 0.96-1.01.
+  Consequence as fixed: the model can learn 16 clips' motion; the default lr is too low here. Held-out worse
+  than copy from step 1000 (memorising, expected). Prediction wrong on "partial". Recorded: evidence.md "E6",
+  postmortem.md root cause 10 (E6 bullet, LR5 marked running). LR5 at step 4100 at 14:06 (information only:
+  held-out 0.148 / 0.437 at 4000, TW at 4000 0.202 / 0.570); readings at 6000 (~16:45-17:00).
   GPU A/B (user ~07:50: "I think ES was doing better than TW there... we'd need to do it in Colab, at least using
   a Tesla T4 GPU"; asked for a notebook, supersedes the E6 question): notebooks/06_world_model_loss_ab.ipynb (+
   .md). TW and ES at 6000 steps (the CPU schedule) and 30000 (5x longer), same bench with --device cuda, same VAE
