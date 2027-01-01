@@ -975,6 +975,17 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   snap_s3500.txt / .json): D_F3@3500 fd_rec 168.7 (0.807x D0's), PSNR 23.40 dB; S1 ratios L_hold 1.179, F2 1.134;
   F3's own generator 1377.3 with D0, 1.142x with D_F3. U1 at 3500: F3's generator with D0 1377.3, with D_F1 1603.7:
   +226.4 (1.164x). The readings (U1, S1-S3) are at step 4000.
+  F3 RESULT (ended 23:48 UTC, rc 0; $S/dec/F3/final.pt, log.jsonl; $S/dec/decswap/f3_read.txt, recomputed from
+  the logs: the same). Step 4000: FD F1 1551.0, F2 1336.6, F3 1502.3, L_hold 1250.7; fd_rec F1 155.4, F3 164.4.
+  (i) FD(F1) / FD(F3) 1.032, fd_rec(F1) / fd_rec(F3) 0.945 -> NO MEASURABLE DIFFERENCE, the anchor-only version
+  preferred (prediction: no measurable difference; right). (ii) FD(F3) / FD(F2) 1.124 -> FINE-TUNING ON
+  RECONSTRUCTION ALONE HURTS (prediction: unknown). (iii) fd_rec(F3) 164.4 <= 230.0 -> PASS (PSNR 23.51 dB, start
+  22.28). Beside: F3 / L_hold 1.201 (F1 1.240, F2 1.069); precision F1 / F2 / F3 / L_hold 0.085 / 0.131 / 0.097 /
+  0.137, recall 0.003 / 0.004 / 0.002 / 0.022; image critic gap 2.49 / 2.82 / 3.10 / 1.11; FD(F3) / FD(F2) by step
+  1.016 / 0.978 / 1.055 / 1.006 / 1.091 / 1.124 / 1.127 / 1.124 (500-4000), FD(F1) / FD(F3) 1.011-1.058. What it
+  means (not a reading): the decoder's fine-tuning damages the decoded samples with or without its adversarial
+  gradient (at 0.1); the anchor alone does it. Full swap (S1-S3 with D_F3) and U1 / A1: running after it
+  (chain_r.sh -> full.txt; chain2.sh -> u1_final.txt).
  (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
   gives readable results from "Run all"). Done ~17:33 UTC, not yet run on a GPU:
   - ARMS = TW, ES, HA ('--loss haar', the CPU run's options); MS stays optional. READINGS FOR HA, fixed ~17:18 UTC

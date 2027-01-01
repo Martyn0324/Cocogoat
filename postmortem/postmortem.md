@@ -325,10 +325,15 @@ noise only: one training run per arm).
    gap in the decoder: F1's generator decoded by the original decoder scores as well as the frozen-decoder arm's
    (FD 0.97x), while the tuned decoder makes every generator's samples worse (FD 1.15x-1.20x, precision down by
    a quarter to two fifths) as it reconstructs held-out images better (0.74x). The decoder got better on the
-   encoder's latents and worse on generated ones, which are all it decodes at inference. Whether the
-   reconstruction anchor alone does this (it trains the decoder only on the encoder's latents) or the
-   adversarial gradient does is what the anchor-only control F3 tests (*running*, CPU bench, ~23:50 UTC). The
-   user's schedule (anchor alone at first, the adversarial weight rising to 0.2 as the generator trains, the same
+   encoder's latents and worse on generated ones, which are all it decodes at inference. The anchor-only
+   control F3 (the same run with the decoder trained on its reconstruction loss alone; rules fixed first) shows
+   that the reconstruction anchor alone does this: its samples end at 1.12x the frozen-decoder arm's FD (the rule
+   says "hurts" from 1.10x), and F1, anchor plus adversarial gradient, is within 3% of it (FD 1.03x,
+   reconstruction FD 0.95x: no measurable difference, so of the two the anchor-only version is preferred). Both
+   tuned decoders reconstruct held-out images better than the frozen one (reconstruction FD 209 -> 164 for F3,
+   PSNR +1.2 dB), and both make the samples worse; the anchor trains the decoder only on the encoder's latents.
+   (The decoder swap with F3's decoder, and the user's-theory checks U1 / A1, are *running*.) The user's
+   schedule (anchor alone at first, the adversarial weight rising to 0.2 as the generator trains, the same
    average as F1's) is F4 (`--dec_adv 0 0.2`; *running*, ~07:30-08:30 UTC on 2 January).
 
 **Cost** (*measured* FLOPs, `bench/task3_cost.py`): ~90 GFLOPs per sample and step, of which the image critic

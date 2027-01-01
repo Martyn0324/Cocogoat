@@ -646,6 +646,32 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   reach the generator, or the decoder moving during the stage (the generator chases a changing map) slows the
   generator. F3 (the anchor alone, `--dec_adv 0`, the same random draws up to step 1000, then offset as above) was
   to separate the two; its readings were fixed at ~05:15 UTC, before it started (CHECKPOINT.md).
+- F3 (F1's arguments with `--dec_adv 0`: the decoder trains on its reconstruction anchor alone, L1 + LPIPS on
+  posterior samples of training images, beside the same real-pixel critic; resumed once, exactly, at its
+  step-3000 training step after the container restart of ~20:46 UTC; ended 2027-01-01 23:48 UTC, 4000 steps, 1
+  thread):
+
+  | step | FD F3 | FD F2 | F3 / F2 | FD F1 | F1 / F3 | fd_rec F3 | PSNR F3 |
+  |---|---|---|---|---|---|---|---|
+  | 500 | 3546 | 3489 | 1.016 | 3586 | 1.011 | 205.2 | 22.55 |
+  | 1000 | 2641 | 2700 | 0.978 | 2723 | 1.031 | 196.4 | 22.73 |
+  | 1500 | 2246 | 2128 | 1.055 | 2288 | 1.019 | 187.9 | 22.89 |
+  | 2000 | 1929 | 1917 | 1.006 | 2007 | 1.040 | 183.0 | 23.03 |
+  | 2500 | 1869 | 1714 | 1.091 | 1938 | 1.037 | 175.0 | 23.16 |
+  | 3000 | 1714 | 1524 | 1.124 | 1798 | 1.049 | 171.4 | 23.28 |
+  | 3500 | 1562 | 1386 | 1.127 | 1653 | 1.058 | 168.7 | 23.40 |
+  | 4000 | 1502 | 1337 | 1.124 | 1551 | 1.032 | 164.4 | 23.51 |
+
+  Readings at step 4000 (f3_read.py; recomputed from the logs, the same): (i) F1 against F3: FD 1.032x, fd_rec
+  0.945x -> no measurable difference, so by the rule the anchor-only version is preferred (predicted: no
+  measurable difference). (ii) F3 against F2 (same critic, frozen decoder): FD 1.124x -> fine-tuning the decoder
+  on reconstruction alone hurts (predicted: unknown). (iii) fd_rec 164.4 <= 230.0 (1.10x fd_vae) -> pass (PSNR
+  22.28 -> 23.51 dB). Beside: FD 1.201x L_hold's (F1 1.240x, F2 1.069x); precision 0.097 (F1 0.085, F2 0.131,
+  L_hold 0.137); recall 0.002 (F1 0.003, F2 0.004, L_hold 0.022); the image critic's gap 3.10 (F1 2.49, F2 2.82,
+  L_hold 1.11). F3's FD ratio to F2 rose over the run as F1's did (about 1.0x up to step 2000, 1.09x at 2500,
+  1.12x-1.13x from 3000), while its reconstructions improved at every evaluation. So the anchor alone makes the
+  decoded samples worse than the frozen decoder does, about as much as anchor plus adversarial gradient (F1):
+  the damage is not the adversarial part's.
 
 ## Task 5 dress rehearsal and the wm_adv_cap A/B (bench/t5_rehearsal.py; 2026-12-31)
 - Setup: Task 5's own run() with prepare_data and the feature network monkeypatched: coloured Moving MNIST (2
