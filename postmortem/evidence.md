@@ -870,3 +870,9 @@ points had to be checked before reading E5. All runs: CPU, 1 thread, seconds to 
   > 0.25, within 1 px of the decoded real frame's; unit-tested). References on the 40 held-out clips
   (bench/shift_ref.py): copy last frame 0.62 / 0.30 / 0.21 / 0.19 at t1-t4, 0.10 at t8; true frames shifted 1 px
   0.966-0.975, 2 px 0.79-0.83 at every horizon.
+- Stroke F1 of E5's final CPU models (~08:07 UTC; post-hoc evaluation of TW.pt and ES.pt with the new bench, a
+  fresh noise draw; information, not a reading): t1 / t4 / t8 TW 0.49 / 0.04 / 0.01 (ink ratio 0.34 / 0.02 /
+  0.003), ES 0.50 / 0.21 / 0.09 (ink ratio 0.71 / 0.43 / 0.30); copying the last context frame 0.62 / 0.19 / 0.10.
+  ES keeps five times TW's strokes in place at t4, but neither model places strokes better than repeating the
+  last frame (ES ties it at t4 and t8, both are below it at t1): more evidence that the model is under-trained
+  here, whichever loss.

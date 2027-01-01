@@ -476,7 +476,8 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
     With the CPU VAE file the report also shows the 6000-step GPU runs beside the CPU runs (a port check only).
   References for stroke F1 on the held-out clips (bench/shift_ref.py, decoded frames vs decoded true frames):
   copy last frame 0.62 / 0.19 / 0.10 at t1 / t4 / t8; true frames shifted 1 px 0.966-0.975, 2 px
-  0.79-0.83.
+  0.79-0.83. E5's final CPU models (post-hoc, information only): stroke F1 t1 / t4 / t8 TW 0.49 / 0.04 /
+  0.01, ES 0.50 / 0.21 / 0.09, copy 0.62 / 0.19 / 0.10 (evidence.md, end of "E5").
   OOM at 07:47 (my error): with the four experiments running (~10 GiB) I started the stroke check, two device
   audits and shift_ref together; the kernel killed F1 (3.3 GiB). dec/orch.sh restarted it from its step-2500
   checkpoint at 07:49 (resume restores G, EMA, critics, optimisers, decoder and the random state; aug_p and lr are
