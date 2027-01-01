@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~17:20 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~17:33 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -744,6 +744,30 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   0.22x L_hold's. F1's FD excess over L_hold (+301.4) is 59% mean term (+177.1: its samples' average features
   moved away from the reals') and 41% covariance term (+124.3). Mean pairwise feature distance over the reals':
   L_hold 1.047, F1 1.038, F2 1.000. Recorded: evidence.md (E3, after the F1 paragraph), postmortem.md (g).
+- NOTEBOOK 06: HA ARM AND RUN ALL (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
+  gives readable results from "Run all"). Done ~17:33 UTC, not yet run on a GPU:
+  - ARMS = TW, ES, HA ('--loss haar', the CPU run's options); MS stays optional. READINGS FOR HA, fixed ~17:18 UTC
+    before any GPU run of HA (docstring of bench/wm_ab_report.py; notebooks/06_world_model_loss_ab.md): HA vs TW:
+    C1-C5 with HA in ES's place; HA vs ES (and MS): E1-E2 as for MS vs ES. Prediction: HA better than TW; better
+    than ES (E1, or C4 on an E1 tie); vs MS unclear.
+  - Notebook 06 is now generated (tools/make_notebooks.py, gpuType T4), so test_notebooks_are_what_their_generator
+    _writes covers it. Run all needs no manual step: VAE_FILE used if present, else the rehearsal VAE trains on the
+    GPU (VAE_MINUTES; a VAE already in RUN_DIR is reused; another VAE over existing runs is refused); the smoke
+    test's timing is saved (RUN_DIR/timing.json) so a rerun skips it; a failed run is reported and the others go
+    on; cell 8 prints summary.txt (plain words: verdicts with their numbers), shows the figures and the report,
+    zips everything but the .pt files (wm_loss_ab_results.zip) and downloads it.
+  - bench/wm_ab_report.py: summary_block() -> summary.txt and the top of report.md; ref_facts()/pair_facts() share
+    the readings' formulas with compare()/compare_pair() (verdicts unchanged: same formulas); CPU_REF gets HA.
+    tests/test_wm_ab_report.py (4 tests): each verdict on synthetic logs, and a partial set of runs.
+  - Checked in the container ($S/e6/nbsim): the notebook's cells run as written but for the Colab-only lines, with
+    a stand-in bench replaying the CPU runs' logs (fake_bench.py): run 1 with HA_30000 failing half-way (the other
+    five finished, report with HA_30000 as not finished, zip 8 MB, 61 files, no .pt); run 2 (VAE_FILE missing,
+    VAE already there): smoke test skipped, finished runs skipped, HA_30000 resumed and finished, resume file
+    removed, full report. Not checkable here: the bench on CUDA (cell 6's smoke test checks it first on Colab).
+  - The VAE fallback's command (bench/t5_rehearsal.py --stages vae, 0.003 h): rc 0, vae.pt written and read by
+    bench/shift_ref.py. FULL SUITE (ended ~18:06 UTC): 103 passed in 316 s, run with OMP_NUM_THREADS=1 (a
+    4-thread run beside the three single-thread experiments starved: a tiny-VAE test at 2 min per step; I stopped
+    it at 18:00; warnings only: the known ones).
   F1 interim at 07:10 (not a reading; the rule is read at step 4000): FD 1.019 / 1.023 / 1.051 / 1.097 / 1.185x
   L_hold's at steps 500-2500 (fd_dec 1481 vs 1168 at 2500), while fd_rec falls 209.1 -> 170.8 and psnr_rec rises
   22.28 -> 23.19 dB; image critic gap 2.38 vs 1.38. F2 was at 1.048x at 2000 and 1.032x at 3000.

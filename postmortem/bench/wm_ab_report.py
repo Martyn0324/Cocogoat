@@ -23,11 +23,18 @@ Two non-reference runs (MS against ES; fixed 2027-01-01 ~09:00 UTC, before any G
   E2 distribution: a run's energy score is "not worse" if <= 1.05x the other's at every horizon.
   Verdict: a run is better if E1 favours it and its energy score is not worse; on an E1 tie, the run that holds
   C4 when the other fails it is better; otherwise no clear winner.
+HA (Haar CRPS over 2 rollouts, the world-model anchor suggested for Task 5) is read as ES is against the reference
+(C1-C5 and that verdict) and as MS is against ES, against ES and MS (E1-E2 and that verdict); fixed 2027-01-01
+~17:18 UTC, before any GPU run of HA.
 Across schedules (same arm): longer training helps if the longest schedule's single-sample MSE is <= 0.8x the
 shortest's at t1 and t4. With --cpu_ref the 6000-step group is also compared with the CPU runs (same VAE file):
 a check of the GPU port, not a reading.
 
+Writes <dir>/report.md (tables, learning curves, rollouts) and <dir>/summary.txt: the verdicts in plain words with
+the key numbers, short enough to paste into a chat. report.md starts with the same summary.
+
 Usage: python postmortem/bench/wm_ab_report.py --dir RUN_DIR --runs TW_6000 ES_6000 [--shift F] [--cpu_ref]
+       [--note "free text for the summary's first line"]
 """
 from __future__ import annotations
 
@@ -35,14 +42,16 @@ import argparse
 import json
 import math
 import re
+import textwrap
 from pathlib import Path
 
 import numpy as np
 
-# The CPU runs of E5 and E5b (postmortem/evidence.md "E5", "E5b"), step 6000, horizons t1 / t4 / t8: the same VAE file and data.
+# The CPU runs of E5, E5b and E5c (postmortem/evidence.md), step 6000, horizons t1 / t4 / t8: same VAE file and data.
 CPU_REF = {"TW": {"single": [0.1947, 0.5568, 0.7159], "es": [0.4100, 0.6964, 0.7922], "fade": [0.4145, 0.0640, 0.0322]},
            "ES": {"single": [0.3957, 1.1312, 1.4267], "es": [0.3136, 0.5362, 0.6115], "fade": [0.7076, 0.4755, 0.3532]},
-           "MS": {"single": [0.4234, 1.1948, 1.4539], "es": [0.3291, 0.5404, 0.6058], "fade": [1.1779, 0.9562, 0.7184]}}
+           "MS": {"single": [0.4234, 1.1948, 1.4539], "es": [0.3291, 0.5404, 0.6058], "fade": [1.1779, 0.9562, 0.7184]},
+           "HA": {"single": [0.4074, 1.1092, 1.3822], "es": [0.3230, 0.5416, 0.6077], "fade": [1.0986, 0.9943, 0.8788]}}
 
 
 def fmt(v, n=3):
@@ -71,12 +80,18 @@ def metrics(r: dict, K: int) -> dict:
             "mem": r["train_wm"][0] / r["hold_wm"][0] if "train_wm" in r else None}
 
 
-def compare(m: dict, ref: dict) -> tuple[dict, str]:
+def ref_facts(m: dict, ref: dict) -> tuple[bool, float | None, str, bool]:
+    """Readings C1-C3 of a run against the reference: (C1, stroke F1 difference at t4, C2's side, C3)."""
     k4 = min(3, m["H"] - 1)
     c1 = all(x < y for x, y in zip(m["es_all"], ref["es_all"]))
     d_ink = None if m["ink"][1] is None or ref["ink"][1] is None else m["ink"][1] - ref["ink"][1]
     c2 = "n/a" if d_ink is None else ("run" if d_ink >= 0.05 else "reference" if d_ink <= -0.05 else "tie")
     c3 = all(m["corr_all"][k] <= 1.15 * ref["ens_mean_all"][k] for k in (0, k4))
+    return c1, d_ink, c2, c3
+
+
+def compare(m: dict, ref: dict) -> tuple[dict, str]:
+    c1, d_ink, c2, c3 = ref_facts(m, ref)
     res = {"C1 energy score lower at every horizon": c1,
            "C2 stroke F1 at t4 (run - reference)": f"{'n/a' if d_ink is None else f'{d_ink:+.3f}'}: favours {c2}",
            "C3 corrected mean <= 1.15x reference's (t1, t4)": c3}
@@ -89,13 +104,20 @@ def compare(m: dict, ref: dict) -> tuple[dict, str]:
     return res, verdict
 
 
-def compare_pair(m: dict, o: dict) -> tuple[dict, str]:
-    """Readings E1-E2 for two non-reference runs (the docstring above); returns them and the verdict."""
+def pair_facts(m: dict, o: dict) -> tuple[float | None, str, bool, bool, bool, bool]:
+    """Readings E1-E2 (and C4) of two non-reference runs: (stroke F1 difference at t4, E1's side, first's energy
+    score not worse, second's not worse, first holds C4, second holds C4)."""
     d_ink = None if m["ink"][1] is None or o["ink"][1] is None else m["ink"][1] - o["ink"][1]
     e1 = "n/a" if d_ink is None else ("first" if d_ink >= 0.05 else "second" if d_ink <= -0.05 else "tie")
     ok_m = all(x <= 1.05 * y for x, y in zip(m["es_all"], o["es_all"]))
     ok_o = all(y <= 1.05 * x for x, y in zip(m["es_all"], o["es_all"]))
     c4_m, c4_o = all(x >= 0.7 for x in m["fade"]), all(x >= 0.7 for x in o["fade"])
+    return d_ink, e1, ok_m, ok_o, c4_m, c4_o
+
+
+def compare_pair(m: dict, o: dict) -> tuple[dict, str]:
+    """Readings E1-E2 for two non-reference runs (the docstring above); returns them and the verdict."""
+    d_ink, e1, ok_m, ok_o, c4_m, c4_o = pair_facts(m, o)
     res = {"E1 stroke F1 at t4 (first - second)": f"{'n/a' if d_ink is None else f'{d_ink:+.3f}'}: favours {e1}",
            "E2 first's energy score <= 1.05x second's at every horizon": ok_m,
            "E2 second's energy score <= 1.05x first's at every horizon": ok_o,
@@ -109,6 +131,92 @@ def compare_pair(m: dict, o: dict) -> tuple[dict, str]:
     else:
         verdict = "no clear winner"
     return res, verdict
+
+
+def yn(b: bool) -> str:
+    return "yes" if b else "no"
+
+
+def winner(verdict: str, a: str, b: str) -> str | None:
+    """The run that a verdict of compare() (a = run, b = reference) or compare_pair() (a = first, b = second) names
+    as better; None for no clear winner."""
+    if verdict.startswith(("the run", "the first")):
+        return a
+    if verdict.startswith(("the reference", "the second")):
+        return b
+    return None
+
+
+SUMMARY_LEGEND = [
+    "How to read it. Error: latent MSE on the 40 held-out clips, lower is better; the error of the average is that of",
+    "the mean of 4 samples, corrected for the number of samples. Energy score: lower is better (close to the truth",
+    "and about as uncertain as it). Strokes in place (stroke F1): 1 = every decoded stroke within 1 px of a real one,",
+    "0 = none (a black frame). Brightness / real: 1 = no fading; below 0.7 counts as fading. Scale energy off by",
+    "(D5): at t4, the largest factor by which the prediction's energy differs from the real frames' at one of the",
+    "latent scales (1.00 = none). Train / held-out: below 0.8 = memorising. Verdicts follow rules fixed before the",
+    "runs (the docstring of postmortem/bench/wm_ab_report.py).",
+]
+
+
+def wrap(s: str) -> list[str]:
+    return textwrap.wrap(s, 118, initial_indent="  ", subsequent_indent="      ")
+
+
+def summary_block(sched: int, ms: dict, finals: dict, ref_name: str | None, others: list[str],
+                  shift: dict | None) -> list[str]:
+    """One schedule's numbers and verdicts in plain words (summary.txt and the top of report.md)."""
+    m0 = next(iter(ms.values()))
+    hl = " / ".join(f"t{k + 1}" for k in m0["hk"])
+    w = max(len(n) for n in [*ms, "true, shifted 2 px"]) + 2
+    still = {n: f"   (not finished: step {m['step']})" for n, m in ms.items() if n not in finals}
+    out = [f"Schedule {sched} steps, each column at {hl}:",
+           f"  {'run':<{w}}{'error, one sample':<23}{'error of the average':<23}energy score"]
+    for n, m in ms.items():
+        out.append(f"  {n:<{w}}{fmt(m['single']):<23}{fmt(m['corr']):<23}{fmt(m['es'])}{still.get(n, '')}")
+    out.append(f"  {'copy last frame':<{w}}{fmt(m0['copy'])}")
+    if shift:
+        out.append(f"  {'true, shifted 2 px':<{w}}{fmt([shift['shift2'][k] for k in m0['hk']])}")
+    out += ["", f"  {'run':<{w}}{'strokes in place':<20}{'brightness / real':<20}{'scale energy off by':<21}"
+            f"train / held-out (t1)"]
+    for n, m in ms.items():
+        mem = "-" if m["mem"] is None else f"{m['mem']:.2f}"
+        d5x = f"{math.exp(m['d5']):.2f}x"
+        out.append(f"  {n:<{w}}{fmt(m['ink'], 2):<20}{fmt(m['fade'], 2):<20}{d5x:<21}{mem}{still.get(n, '')}")
+    copy_ink = next((m["copy_ink"] for m in ms.values() if m["copy_ink"][1] is not None), m0["copy_ink"])
+    out.append(f"  {'copy last frame':<{w}}{fmt(copy_ink, 2)}")
+    out.append("")
+    if ref_name is not None:
+        ref = ms[ref_name]
+        for n, m in ms.items():
+            if n == ref_name or n not in finals:
+                continue
+            c1, d_ink, _, c3 = ref_facts(m, ref)
+            wn = winner(compare(m, ref)[1], n, ref_name)
+            ink = "n/a" if d_ink is None else f"{m['ink'][1]:.2f} vs {ref['ink'][1]:.2f}"
+            out += wrap(f"{n} vs {ref_name}: {wn + ' is better' if wn else 'no clear winner'}. Energy score lower "
+                        f"at every horizon: {yn(c1)}. Strokes in place at t4: {ink} (0.05 or more apart counts). "
+                        f"Error of the average within 1.15x {ref_name}'s at t1 and t4: {yn(c3)}.")
+    for i, n1 in enumerate(others):
+        for n2 in others[i + 1:]:
+            if n1 not in finals or n2 not in finals:
+                continue
+            d_ink, _, ok1, ok2, _, _ = pair_facts(ms[n1], ms[n2])
+            wn = winner(compare_pair(ms[n1], ms[n2])[1], n1, n2)
+            ink = "n/a" if d_ink is None else f"{ms[n1]['ink'][1]:.2f} vs {ms[n2]['ink'][1]:.2f}"
+            out += wrap(f"{n1} vs {n2}: {wn + ' is better' if wn else 'no clear winner'}. Strokes in place at "
+                        f"t4: {ink} (0.05 or more apart counts). Energy score within 1.05x of the other's at "
+                        f"every horizon: {n1} {yn(ok1)}, {n2} {yn(ok2)}.")
+    fin = [n for n in ms if n in finals]
+    if fin:
+        out += wrap(f"Fades (brightness below 0.7 of the real frames at {hl}): "
+                    + "; ".join(f"{n} {yn(not all(x >= 0.7 for x in ms[n]['fade']))}" for n in fin) + ".")
+        mem = [n for n in fin if ms[n]["mem"] is not None]
+        if mem:
+            out += wrap("Memorises (training / held-out error at t1 below 0.8): "
+                        + "; ".join(f"{n} {yn(ms[n]['mem'] < 0.8)}" for n in mem) + ".")
+    if len(fin) < len(ms):
+        out += wrap("Verdicts only for finished runs.")
+    return out
 
 
 def curves(group: dict, path: Path, K: int) -> None:
@@ -207,6 +315,7 @@ def main():
     ap.add_argument("--shift", default=None, help="bench/shift_ref.py --json output")
     ap.add_argument("--cpu_ref", action="store_true", help="compare the 6000-step runs with the CPU runs of E5")
     ap.add_argument("--out", default="report.md")
+    ap.add_argument("--note", default="", help="free text for the summary's first line (code version, GPU, VAE)")
     a = ap.parse_args()
     d, K = Path(a.dir), a.ens
     logs = {n: json.loads((d / f"{n}.json").read_text()) for n in a.runs if (d / f"{n}.json").exists()}
@@ -219,6 +328,7 @@ def main():
     if missing:
         md += [f"Not found (not run yet?): {', '.join(missing)}", ""]
     finals: dict[str, dict] = {}
+    summ: list[str] = []
     for sched in sorted(groups):
         group = groups[sched]
         md += [f"## Schedule: {sched} steps", ""]
@@ -286,6 +396,7 @@ def main():
                        "|---|---|"]
                 md += [f"| {k} | {('yes' if v else 'no') if isinstance(v, bool) else v} |" for k, v in res.items()]
                 md.append("")
+        summ += summary_block(sched, ms, finals, refs[0] if refs else None, others, shift) + [""]
         if a.cpu_ref and sched == 6000:
             md += ["Check of the GPU port against the CPU runs (same VAE file; not a reading):", "",
                    "| run | single-sample MSE, GPU | CPU | energy score, GPU | CPU | brightness / real, GPU | CPU |",
@@ -305,7 +416,7 @@ def main():
     arms: dict[str, list] = {}
     for n in finals:
         arms.setdefault(re.sub(r"_\d+$", "", n), []).append(n)
-    lines = []
+    lines, long_words = [], []
     for arm, ns in arms.items():
         if len(ns) < 2:
             continue
@@ -313,9 +424,19 @@ def main():
         s, l_ = finals[ns[0]], finals[ns[-1]]
         r = [l_["single"][0] / s["single"][0], l_["single"][1] / s["single"][1]]
         lines.append(f"| {arm} | {ns[0]} -> {ns[-1]} | {fmt(r, 2)} | {'yes' if max(r) <= 0.8 else 'no'} |")
+        long_words.append(f"  {arm} ({ns[0]} -> {ns[-1]}): {yn(max(r) <= 0.8)} (ratios {fmt(r, 2)})")
     if lines:
         md += ["## Longer training", "", "| arm | runs | single-sample MSE, long / short (t1 / t4) | helps (<= 0.8 at "
                "both) |", "|---|---|---|---|"] + lines + [""]
+    head = ["World-model loss A/B, summary" + (f" ({a.note})" if a.note else ""), ""] + SUMMARY_LEGEND + [""]
+    if missing:
+        head += [f"Not run yet: {', '.join(missing)}", ""]
+    if long_words:
+        summ += ["Longer training helps (the longer run's error of one sample <= 0.8x the shorter's at t1 and t4):"]
+        summ += long_words
+    summary = head + summ
+    (d / "summary.txt").write_text("\n".join(summary).rstrip() + "\n")
+    md = md[:2] + ["## Summary (plain words)", "", "```", *summary, "```", ""] + md[2:]
     (d / a.out).write_text("\n".join(md))
     print("\n".join(md))
 

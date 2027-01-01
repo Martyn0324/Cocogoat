@@ -608,11 +608,11 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
      bench's 8x8 (unit test `test_task5_score_anchor_each_kind_calls_its_scoring_rule`). Untested with the
      critics (run plan, step 3). Other suspect, *not tested*: the motion is
      small for the latent grid (2-4 px per frame, a quarter to half of an 8 px latent cell).
-   - *On a GPU, for you to run* (`notebooks/06_world_model_loss_ab.ipynb`, readings C1-C5 fixed before any GPU
-     run): the same A/B, TW (MSE) against ES (energy score), at the CPU's 6,000 steps and at 30,000, with a
-     stroke F1 (are the decoded digits within 1 px of the real ones?) beside the latent scores. It answers which
-     loss gives digits in the right place once the model is trained longer, and whether longer training closes
-     the gap to the 1-2 px references.
+   - *On a GPU, for you to run* (`notebooks/06_world_model_loss_ab.ipynb`, *Run all*; readings C1-C5 and E1-E2
+     fixed before any GPU run): the same A/B, TW (MSE) against ES (energy score) and HA (Haar CRPS, the suggested
+     value), at the CPU's 6,000 steps and at 30,000, with a stroke F1 (are the decoded digits within 1 px of the
+     real ones?) beside the latent scores. It answers which loss gives digits in the right place once the model is
+     trained longer, and whether longer training closes the gap to the 1-2 px references.
 
 **Not changed: the critics' R1/R2 schedules** (the latent part tested on the bench; no Task 5 run has trained
 yet). D_img decays gamma
