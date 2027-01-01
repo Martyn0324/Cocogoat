@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~00:20 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~00:17 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -309,7 +309,7 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   0.23 / 0.03 / 0.02.
   Memory check (00:00, 1 s samples over 5 min): M0 and M9 stay <= 1.64 GiB between their startups (their 3.1 GiB
   peaks were the startup: data, bank and held-out encoding); the four jobs together peaked at 9.93 GiB.
-  E5, energy-score loss, readings fixed 2027-01-01 ~00:20 UTC (code in commit b46778f), before
+  E5, energy-score loss, readings fixed 2027-01-01 00:16 UTC (commit bef51c7; code in b46778f), before
   any E5 run. Why: M0 fades from step 100 while its latent MSE beats the shrunken copy (it learns some motion and
   renders it as the conditional mean, which the decoder shows as black). The energy score (cocogoat/losses/
   scoring.py, tested) is minimised by the true distribution of futures, not by their mean, and uses the world
