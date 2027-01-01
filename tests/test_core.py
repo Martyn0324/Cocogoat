@@ -6,7 +6,7 @@ import torch
 
 from cocogoat.data import diff_augment
 from cocogoat.data.labels import spherical_kmeans
-from cocogoat.losses import energy_score, gradient_penalty, rpgan_d_loss, rpgan_g_loss
+from cocogoat.losses import energy_score, gradient_penalty, multiscale_crps, rpgan_d_loss, rpgan_g_loss
 from cocogoat.metrics.fid import frechet_distance, gaussian_stats, kid, precision_recall
 from cocogoat.models.gan2d import Discriminator, DiscriminatorConfig, Generator, GeneratorConfig
 from cocogoat.nn import InvertedBottleneck, MinibatchStd, SelfAttention2d
@@ -371,4 +371,49 @@ def test_energy_score_scores_each_event_jointly_and_keeps_gradients_finite():
     assert torch.isfinite(xs.grad).all()
     with pytest.raises(ValueError):
         energy_score(x[:1], y, event_dims=3)  # one sample cannot estimate the spread term
+
+
+def test_almost_fair_energy_score_constrains_the_stray_sample():
+    """The fair (unbiased) form with two samples is 0 when one sample equals the target, whatever the other one is
+    (the degeneracy Lang et al. report for the fair CRPS, AIFS-CRPS); the almost fair form (alpha = 0.95, their
+    training value) grows with the stray sample's distance. alpha = 1 is the fair form."""
+    y = torch.zeros(1, 16)
+    fair, almost = [], []
+    for d in (1.0, 4.0):
+        x = torch.stack([y, y + d])
+        fair.append(energy_score(x, y, event_dims=1).item())
+        almost.append(energy_score(x, y, event_dims=1, alpha=0.95).item())
+    assert max(abs(v) for v in fair) < 1e-5
+    assert abs(almost[0] - 0.0125) < 1e-4 and abs(almost[1] - 0.05) < 1e-4  # 0.0125 x the distance (RMS units)
+    x = torch.randn(3, 5, 16)
+    assert torch.allclose(energy_score(x, y.expand(5, 16), 1, alpha=1.0), energy_score(x, y.expand(5, 16), 1))
+
+
+def test_multiscale_crps_sees_dependence_that_per_element_crps_cannot():
+    """Targets: one blob at a random position on an 8x8 grid (4 channels). Candidate: every element drawn from its
+    true marginal distribution, independently of the others (what a generator trained on per-element CRPS can
+    settle on). Per-element CRPS scores it like the truth; pooling at scales 2-8 turns the missing dependence into
+    wrong marginals of the pooled values, so the multi-scale CRPS ranks the truth first."""
+    g = torch.Generator().manual_seed(0)
+    n, C, S = 3000, 4, 8
+    yy, xx = torch.meshgrid(torch.arange(S).float(), torch.arange(S).float(), indexing="ij")
+    cen = torch.stack([yy.flatten(), xx.flatten()], 1)
+    blobs = torch.exp(-((yy[None] - cen[:, 0, None, None]) ** 2 + (xx[None] - cen[:, 1, None, None]) ** 2) / 2.0)
+    chan = torch.randn(C, generator=g)
+
+    def draw(m):
+        k = torch.randint(S * S, (m,), generator=g)
+        return chan[None, :, None, None] * blobs[k][:, None] + 0.05 * torch.randn(m, C, S, S, generator=g)
+
+    y = draw(n)
+    true = torch.stack([draw(n), draw(n)])
+    pool = draw(20000).reshape(20000, -1)
+    pick = torch.randint(20000, (2, n, pool.shape[1]), generator=g)
+    indep = pool[pick, torch.arange(pool.shape[1])].reshape(2, n, C, S, S)
+    per_element = [multiscale_crps(x, y, scales=(1,)).item() for x in (true, indep)]
+    multi = [multiscale_crps(x, y, scales=(1, 2, 4, 8)).item() for x in (true, indep)]
+    assert abs(per_element[1] / per_element[0] - 1) < 0.02, per_element
+    assert multi[1] / multi[0] - 1 > 0.05, multi
+    # scale 1 alone is the per-element energy score (CRPS)
+    assert abs(per_element[0] - energy_score(true.unsqueeze(-1), y.unsqueeze(-1), event_dims=1).item()) < 1e-5
 

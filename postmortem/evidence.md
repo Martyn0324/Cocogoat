@@ -647,3 +647,65 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   background; on natural frames the same regression to the mean would show as a gradual loss of contrast. The
   latent energy ratio transfers between the two; the brightness ratio does not.
 
+
+## Energy score: what it sees as the event grows (toys; 2027-01-01 ~00:55-01:10 UTC)
+Why: the energy score is E5's candidate loss for the world model's fading (Task 5 root cause 10), and its weak
+points had to be checked before reading E5. All runs: CPU, 1 thread, seconds to minutes.
+- Cost. The score needs m samples per input (E5: m = 2), so a step costs m generator passes plus m(m-1)/2
+  distances, each linear in the event size; no distribution is enumerated. 100 steps of the E5 bench: MSE 116 s,
+  energy score 232 s (same settings and held-out clips, busy machine: about 2x).
+- Sensitivity (bench/score_sensitivity_toy.py). Target: one blob at a random position in a length-D signal.
+  Gap of each candidate's score to the true distribution's (m = 2, 4000 targets):
+
+  | D | average (MSE's optimum) | average + iid noise, true variance | average + Gaussian, true covariance |
+  |---|---|---|---|
+  | 16 | +54.6% | +7.8% | +3.9% |
+  | 64 | +43.9% | +1.1% | +0.4% |
+  | 256 | +41.5% | +0.0% | -0.0% |
+  | 1024 | +41.5% | +0.0% | -0.0% |
+
+  The whole-signal energy score always penalises regression to the mean (so it removes the incentive to fade at
+  any size), but from 256 values up it cannot tell structured samples from noise with the right per-dimension
+  variance: whole-vector distances concentrate. E5 scores 1024-value latent frames jointly. Per-element CRPS
+  (each value scored alone, the weather models' loss) separates the iid candidate by +9.1% / +17.7% / +4.8% at
+  D = 16 / 256 / 1024, but through the marginals' shape (a blob's values are mostly ~0, Gaussian noise's are
+  not), not through dependence: on an 8x8x4 blob frame, a candidate whose values are drawn independently from
+  their exact marginals is -0.2% from the truth under per-element CRPS, +1.3% under the whole-frame energy score,
+  and +9.2% under per-element CRPS of the frame average-pooled at scales 1, 2, 4 and 8 (last part of the script;
+  cocogoat.losses.
+  multiscale_crps; test_multiscale_crps_sees_dependence_that_per_element_crps_cannot asserts it on its own draw).
+- Training (bench/score_training_toy.py; 3-layer MLP generator, D = 64, 3000 steps, seeds 0 / 1 / 2). Structure =
+  cosine of each sample with its best-matching single blob (true samples 0.978); noise per output value (like
+  the world model's per-token noise) or one 8-dim vector per sample (like FGN's global noise):
+
+  | loss | noise | blob cosine | energy score | per-element CRPS |
+  |---|---|---|---|---|
+  | energy score, whole vector | per value | 0.648 / 0.669 / 0.663 | 0.158-0.159 | 0.105-0.106 |
+  | energy score, whole vector | global | 0.716 / 0.727 / 0.717 | 0.158 | 0.101 |
+  | per-element CRPS | per value | 0.269 / 0.270 / 0.269 | 0.189-0.192 | 0.089-0.091 |
+  | per-element CRPS | global | 0.247 / 0.290 / 0.285 | 0.183-0.189 | 0.088-0.089 |
+  | multi-scale CRPS (pool 1-64) | per value | 0.669 / 0.652 / 0.743 | 0.162-0.168 | 0.090-0.091 |
+  | multi-scale CRPS (pool 1-64) | global | 0.787 / 0.757 / 0.790 | 0.161-0.163 | 0.089-0.090 |
+  | MSE (seed 0) | global | 0.368, peaks at 34 of 64 positions | 0.223 | 0.128 |
+
+  The energy-score generator gets within 0.4-1.1% of the true distribution's score (0.157) with partly formed
+  blobs: the score has little left to say about structure. Per-element CRPS alone gives the least structure,
+  global noise or not (here 8 noise dims for 64 outputs: not FGN's 32 for 87 million). Multi-scale CRPS with
+  global noise gives the most, but no arm comes close to real samples. Limits: a toy, an MLP, a blob-specific
+  structure metric, 3 seeds.
+- Sources checked (web, 2027-01-01 ~00:40-01:00 UTC). Strictly proper: Gneiting & Raftery, JASA 102(477), 2007.
+  Neural generative regression with it: Shen & Meinshausen, engression, arXiv 2307.00835. ECMWF's AIFS-CRPS
+  (Lang et al., arXiv 2412.15832) trains on an "almost fair" CRPS, alpha = 0.95, because the fair form lets one
+  member drift when the others match the target; 2-4 members per sample; noise per grid point through
+  conditional layer norms; reports realistic variability in long rollouts where the MSE model smooths, and
+  excess small-scale energy without a fix; a multi-scale loss follows (Lang, Leutbecher & Maciel, arXiv
+  2506.10868, abstract only). Google DeepMind's FGN (Alet et al., arXiv 2506.10772) trains on per-location fair
+  CRPS with 2 members and one 32-dim noise vector shared by all locations through conditional layer norms; its
+  authors' explanation for the good joint structure (the low-dimensional shared noise) is, in their words,
+  "likely", without an ablation. Scoring rules as a GAN replacement: Pacchiardi, Adewoyin, Dueben & Dutta, JMLR
+  25 (2024), arXiv 2112.08217. Generalised energy score in few-step diffusion: De Bortoli, Galashov et al., ICML
+  2025, arXiv 2502.02483 (lambda < 1 is improper and under-disperses). Weak sensitivity to dependence in high
+  dimension: Pinson & Tastu (2013) and Alexander et al. (arXiv 2101.12693), seen in search results only; a
+  dissent, arXiv 1910.07325, likewise. Variogram score for dependence: Scheuerer & Hamill, MWR 143(4), 2015.
+  Random 1-D projections as a linear-cost distribution match: LeJEPA (Balestriero & LeCun, arXiv 2511.08544).
+  No world model trained on the energy score was found.

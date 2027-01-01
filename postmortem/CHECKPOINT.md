@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~00:27 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~01:20 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -336,6 +336,19 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   train_wm <= 0.8x hold_wm at t1 at 6000 -> present. Predictions: R1 and R3 pass, R2 passes, R4 uncertain.
   Consequence for Task 5 if it fixes fading: an opt-in energy-score anchor for the world-GAN stage (tested code),
   untested with the critics, recommended for an A/B on Colab; otherwise report it as tried.
+  ADDED 2027-01-01 ~01:20 UTC, before any E5 run (E5's arms and readings unchanged). The user asked (~00:35) for
+  the energy score's pros and cons and whether it scales. Done: literature check and CPU toys (evidence.md,
+  "Energy score: what it sees as the event grows"; bench/score_sensitivity_toy.py, bench/score_training_toy.py).
+  Cost is m generator passes (E5: 2, ~2x MSE per step), linear in the frame size; the real limit is statistical:
+  from 256 values up the whole-frame score cannot tell structure from noise of the right per-dimension variance
+  (E5 scores 1024-value frames). Sharpened prediction: R1 and R3 pass, R4 likely fails (verdict "restores energy
+  with unstructured noise"). Code: energy_score(..., alpha) (almost fair form of AIFS-CRPS; default 1 is
+  bit-identical to b46778f's formula in value and gradient, checked) and multiscale_crps (per-element CRPS of
+  average-pooled frames; tests with mutation checks). Planned E5b, readings to be fixed before any E5 or E5b
+  result: MS (multi-scale CRPS, per-token noise), MSG (MS with one noise vector per frame shared by all tokens,
+  FGN-like) and ESG (energy score with shared noise), same schedule as ES, as slots free (TW ~04:40, F1/F2
+  ~05:30). Their bench options are added only after ES and TW have started (~02:16): orch.sh launches the
+  bench file as it is on disk.
 
 ## Decoder experiments (user back ~19:20 UTC; decoder = main image-quality bottleneck, user ~19:45)
 User's side conversation ("VAE crop explanation") asked: (1) what Task 3's critics see as real and whether they
