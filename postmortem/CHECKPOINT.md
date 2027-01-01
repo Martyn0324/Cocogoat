@@ -482,6 +482,18 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   (consequence as fixed: both). Still falling at the end (t4 0.388 at 2000); training-clip brightness 0.53 /
   0.28 / 0.23 (fades even on its own clips); held-out MSE rises throughout (memorising 16 clips, expected).
   evidence.md "E6". LR5 started 12:25 (pid 23616; e6.sh took the slot O16 freed), ~4-4.5 h -> ~16:45-17:00.
+  E6 FOLLOW-UP O16L5, readings fixed 2027-01-01 ~12:29 UTC before it starts (seen by then: O16's result above;
+  LR5 below step 500): O16's exact options with --lr_mult 5 (lr 1e-3 -> 2.5e-4 over its 3000 steps; same clips,
+  seed and random draws: the lr does not touch the random stream). At step 3000, training-clip single-sample MSE
+  at t1 and t4: (a) as O16: fits if <= 0.10 at both; does not fit if t4 >= 0.36; otherwise partial. (b) against
+  O16 (0.176 / 0.318): lr-limited on 16 clips if <= 0.8x at both (<= 0.141 and <= 0.254); too high if any logged
+  value is non-finite or >= 1.1x O16's at t1 or t4; otherwise no clear effect. Consequences: fits -> this model
+  can learn the motion of 16 clips and the default lr is too low for it here (LR5 says whether that carries to
+  the full data); lr-limited but partial -> the lr is one limit, not the only one (left: steps, motion of 2-4 px
+  against the 8 px latent cell, context and conditioning noise, time positions); no clear effect -> the lr is
+  not what stops it fitting 16 clips. Prediction: lr-limited, still partial (t1 > 0.10); risk of instability at
+  1e-3 with Adam beta1 0. Launcher $S/e6/e6b.sh: starts when fewer than 4 heavy jobs run (HA ends ~13:35), RSS
+  < 10000 MiB, no e5r/HOLD; outputs $S/e6/O16L5.json / .txt / .pt; ~70 min.
   GPU A/B (user ~07:50: "I think ES was doing better than TW there... we'd need to do it in Colab, at least using
   a Tesla T4 GPU"; asked for a notebook, supersedes the E6 question): notebooks/06_world_model_loss_ab.ipynb (+
   .md). TW and ES at 6000 steps (the CPU schedule) and 30000 (5x longer), same bench with --device cuda, same VAE
