@@ -11,6 +11,11 @@ Options for the fading investigation (E4 in CHECKPOINT.md): --beta1 (Task 5 uses
 prediction; the rehearsal VAE's reconstructions are dim, so compare rows 2 and 3, not 1 and 3). Each
 evaluation also logs "fade": the mean brightness of the decoded
 predicted frames over that of the decoded real frames at horizons 1, 4 and the last (1.0 = no fading, 0 = black).
+E5 options: --loss energy (energy score over two rollouts per context instead of the MSE terms: a proper scoring
+rule, minimised by the true distribution of futures rather than by their mean), --ens K (every 500 steps, K
+samples per held-out clip: ensemble-mean MSE, spread and energy score), --train_eval N (the same metrics on N
+training clips, for memorisation) and --save. These evaluations restore the random state, so they leave the
+training run unchanged.
 
 Usage (repo root): PYTHONPATH=. python postmortem/bench/t5_mse_only.py --run DIR --mnist DIR --out FILE.json"""
 from __future__ import annotations
@@ -29,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import t5_rehearsal as R  # noqa: E402
 import cocogoat.tasks.task5_world_gan as t5  # noqa: E402
 from cocogoat.data.video import ClipBank, LatentClipBank  # noqa: E402
+from cocogoat.losses import energy_score  # noqa: E402
 from cocogoat.models.vae import load_vae  # noqa: E402
 from cocogoat.models.world import WorldModel  # noqa: E402
 from cocogoat.tasks.task4_hires import perturb  # noqa: E402
@@ -53,6 +59,15 @@ def main():
     ap.add_argument("--init_ckpt", default=None,
                     help="start from a world-GAN stage checkpoint's world model (with --steps 0: evaluate it only)")
     ap.add_argument("--init_key", default="E_wm", help="E_wm (the EMA the stage evaluates) or G_wm")
+    ap.add_argument("--train_eval", type=int, default=0,
+                    help="also evaluate on the first frames of this many TRAINING clips (train_* keys: the gap "
+                         "to the held-out clips shows memorisation)")
+    ap.add_argument("--save", default=None, help="save the final world model's state_dict here")
+    ap.add_argument("--loss", choices=("mse", "energy"), default="mse",
+                    help="energy: energy score over two rollouts per context (same inputs, different model noise)")
+    ap.add_argument("--ens", type=int, default=0,
+                    help="every 500 steps, also roll out this many samples per held-out clip (ens_* keys: "
+                         "ensemble-mean MSE, spread, energy score)")
     a = ap.parse_args()
     torch.set_num_threads(1)
     torch.manual_seed(0)
@@ -89,6 +104,15 @@ def main():
     with torch.no_grad():
         real_bright = {k: bright(zh[:, cfg.ctx + k]) for k in fade_k}
     copy_ctx = (zh[:, :cfg.ctx - 1] - zh[:, 1:cfg.ctx]).square().mean().item()
+    if a.train_eval:  # the same frames of training clips (no random draw)
+        tr_idx = np.concatenate([np.flatnonzero(seg == s)[:L] for s in range(a.train_eval)])
+        with torch.no_grad():
+            xt = ClipBank.to_float(torch.from_numpy(low[tr_idx]).permute(0, 3, 1, 2))
+            zt = torch.cat([vae.encode_normalized(xt[i:i + 480]).float() for i in range(0, len(xt), 480)])
+            zt = zt.view(a.train_eval, L, lc, ls, ls)
+            tr_bright = {k: bright(zt[:, cfg.ctx + k]) for k in fade_k}
+        ct = F.normalize(emb_t[torch.arange(a.train_eval)], dim=-1)
+        tr_copy = [(zt[:, cfg.ctx - 1] - zt[:, cfg.ctx + k]).square().mean().item() for k in range(H)]
     opt = make_adam(G_wm.parameters(), cfg.lr[0], cfg.beta2[0], beta1=a.beta1)
     rows, t0 = [], time.time()
     for step in range(a.steps + 1):
@@ -110,27 +134,56 @@ def main():
                         rows_g += [xh[i, :cfg.ctx + H], rd_[i], torch.cat([rd_[i, :cfg.ctx], pd[i]])]
                     save_grid(torch.cat(rows_g), Path(a.out).parent
                               / f"{Path(a.out).stem}_rollout_{step:05d}.png", nrow=cfg.ctx + H)
+                rng = torch.get_rng_state()  # the optional evaluations below leave the training stream as it was
+                ens_r = {}
+                if a.ens > 1 and step % 500 == 0:
+                    zk, ck = zh[:, :cfg.ctx].repeat(a.ens, 1, 1, 1, 1), ch.repeat(a.ens, 1)
+                    pk = (t5.slide_rollout(G_wm, zk, H, ck) if H != cfg.roll
+                          else G_wm.rollout_cached(zk, cfg.roll, ck)).float().view(a.ens, a.hold, H, lc, ls, ls)
+                    gt = zh[:, cfg.ctx:cfg.ctx + H]
+                    ens_r = {"ens_mean_wm": [(pk.mean(0)[:, k] - gt[:, k]).square().mean().item() for k in range(H)],
+                             "ens_spread": [pk[:, :, k].var(0).mean().item() for k in range(H)],
+                             "ens_es": [energy_score(pk[:, :, k], gt[:, k], 3).item() for k in range(H)]}
+                if a.train_eval:
+                    pt = (t5.slide_rollout(G_wm, zt[:, :cfg.ctx], H, ct) if H != cfg.roll
+                          else G_wm.rollout_cached(zt[:, :cfg.ctx], cfg.roll, ct))
+                    train_r = {"train_wm": [(pt[:, k].float() - zt[:, cfg.ctx + k]).square().mean().item()
+                                            for k in range(H)], "train_copy": tr_copy,
+                               "train_fade": {f"t{k + 1}": round(bright(pt[:, k]) / tr_bright[k], 4) for k in fade_k}}
+                torch.set_rng_state(rng)
             G_wm.train()
             r = {"step": step,
                  "hold_wm": [(preds[:, k].float() - zh[:, cfg.ctx + k]).square().mean().item()
                              for k in range(H)],
                  "hold_copy": copy, "hold_ctx": (ctxp.float() - zh[:, 1:cfg.ctx]).square().mean().item(),
                  "hold_copy_ctx": copy_ctx, "fade": fade, "sec": time.time() - t0}
+            if a.train_eval:
+                r.update(train_r)
+            r.update(ens_r)
             rows.append(r)
             print(json.dumps(r), flush=True)
             Path(a.out).write_text(json.dumps(rows))
         if step == a.steps:
+            if a.save:
+                torch.save(G_wm.state_dict(), a.save)
             break
         progress = step * a.pace
         set_optimizer_hparams(opt, lr=cosine_interp(*cfg.lr, progress), beta2=cosine_interp(*cfg.beta2, progress))
         z, segs = bank.sample_clips(cfg.batch, T)
         c = perturb(emb_t[segs], cfg.cond_noise)
         ctx_z = z[:, :cfg.ctx] + cfg.ctx_noise * torch.randn_like(z[:, :cfg.ctx])
-        preds, ctx_preds = G_wm.rollout_cached(ctx_z, cfg.roll, c, return_context=True)
-        mse = (preds.float() - z[:, cfg.ctx:]).square().mean()
-        mse_ctx = (ctx_preds.float() - z[:, 1:cfg.ctx]).square().mean()
+        if a.loss == "energy":  # two rollouts per context: same (perturbed) inputs, different model noise
+            b = ctx_z.shape[0]
+            p2, c2 = G_wm.rollout_cached(ctx_z.repeat(2, 1, 1, 1, 1), cfg.roll, c.repeat(2, 1), return_context=True)
+            p2, c2 = p2.float().view(2, b, *p2.shape[1:]), c2.float().view(2, b, *c2.shape[1:])
+            loss = energy_score(p2, z[:, cfg.ctx:], 3) + energy_score(c2, z[:, 1:cfg.ctx], 3)
+        else:
+            preds, ctx_preds = G_wm.rollout_cached(ctx_z, cfg.roll, c, return_context=True)
+            mse = (preds.float() - z[:, cfg.ctx:]).square().mean()
+            mse_ctx = (ctx_preds.float() - z[:, 1:cfg.ctx]).square().mean()
+            loss = mse + mse_ctx
         opt.zero_grad(set_to_none=True)
-        (mse + mse_ctx).backward()
+        loss.backward()
         torch.nn.utils.clip_grad_norm_(G_wm.parameters(), 10.0)
         opt.step()
 

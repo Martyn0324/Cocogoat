@@ -6,7 +6,7 @@ import torch
 
 from cocogoat.data import diff_augment
 from cocogoat.data.labels import spherical_kmeans
-from cocogoat.losses import gradient_penalty, rpgan_d_loss, rpgan_g_loss
+from cocogoat.losses import energy_score, gradient_penalty, rpgan_d_loss, rpgan_g_loss
 from cocogoat.metrics.fid import frechet_distance, gaussian_stats, kid, precision_recall
 from cocogoat.models.gan2d import Discriminator, DiscriminatorConfig, Generator, GeneratorConfig
 from cocogoat.nn import InvertedBottleneck, MinibatchStd, SelfAttention2d
@@ -335,3 +335,40 @@ def test_notebooks_are_what_their_generator_writes():
     spec.loader.exec_module(mk)
     for name, nb in mk.NOTEBOOKS.items():
         assert (root / "notebooks" / name).read_text() == json.dumps(nb, indent=1, ensure_ascii=False) + "\n", name
+
+
+def test_energy_score_prefers_the_true_distribution_where_mse_prefers_its_mean():
+    """Targets y ~ N(0, I); candidate models: the true one, the collapsed mean (MSE's optimum, what fades to black
+    through the decoder), a shrunken one and an over-dispersed one. Single-sample MSE ranks the mean first; the
+    energy score (RMS scale) ranks the true model first. Values for large event sizes: sqrt(1 + s2) - sqrt(s2 / 2)
+    for model variance s2, i.e. true 0.707, shrunken (0.25) 0.764, over-dispersed (4) 0.822, mean 1.0."""
+    g = torch.Generator().manual_seed(0)
+    y = torch.randn(20000, 64, generator=g)
+    models = {name: sd * torch.randn(2, 20000, 64, generator=g)
+              for name, sd in (("true", 1.0), ("shrunk", 0.5), ("over", 2.0))}
+    models["mean"] = torch.zeros(2, 20000, 64)
+    es = {k: energy_score(x, y, event_dims=1).item() for k, x in models.items()}
+    mse = {k: (x[0] - y).square().mean().item() for k, x in models.items()}
+    assert min(mse, key=mse.get) == "mean"
+    assert min(es, key=es.get) == "true"
+    for k, want in (("true", 0.707), ("shrunk", 0.764), ("over", 0.822), ("mean", 1.0)):
+        assert abs(es[k] - want) < 0.01, (k, es[k])
+    # more samples per input give the same (unbiased) estimate
+    x4 = torch.randn(4, 20000, 64, generator=g)
+    assert abs(energy_score(x4, y, event_dims=1).item() - 0.707) < 0.01
+
+
+def test_energy_score_scores_each_event_jointly_and_keeps_gradients_finite():
+    g = torch.Generator().manual_seed(1)
+    y = torch.randn(3, 5, 2, 4, 4, generator=g)  # (batch, time, C, H, W): one event per frame
+    x = torch.randn(2, 3, 5, 2, 4, 4, generator=g)
+    per_frame = lambda d: d.square().mean(dim=(-3, -2, -1)).sqrt()  # noqa: E731
+    want = (0.5 * (per_frame(x[0] - y) + per_frame(x[1] - y)) - 0.5 * per_frame(x[0] - x[1])).mean()
+    assert torch.allclose(energy_score(x, y, event_dims=3), want, atol=1e-5)
+    # a sample that equals its target (zero distance) must not give NaN or infinite gradients
+    xs = torch.stack([y, y + 1]).requires_grad_(True)
+    energy_score(xs, y, event_dims=3).backward()
+    assert torch.isfinite(xs.grad).all()
+    with pytest.raises(ValueError):
+        energy_score(x[:1], y, event_dims=3)  # one sample cannot estimate the spread term
+
