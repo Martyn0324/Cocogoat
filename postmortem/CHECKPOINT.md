@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~07:55 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~09:40 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -500,6 +500,18 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   critics, recommended for a Colab A/B; MS's loss (mscrps) as the recommended value unless MSG/HA/MS4 beat it
   by their fixed rules. Notebook 06 gets MS as an optional arm (off by default), read against TW with C1-C5
   unchanged.
+  PORT DONE (d115043, pushed 09:31 UTC): Task5Config.wm_score ("mse" default | "energy" | "mscrps" | "haar")
+  and wm_samples (2); score_anchor / score_scales in task5_world_gan.py (pooling: every power of two dividing the
+  latent grid: 1-8 on the smoke config's 8x8, as on the bench). The critics see the first sample; wm_adv_cap's
+  reference = mse_weight x the score's rollout term; ValueError for an unknown value or wm_samples < 2. Test
+  test_task5_score_anchor_scores_several_rollouts_per_context (red first, then green; 363 s). Default path bit
+  for bit: $S/e5r/port/compat.py runs the pre-change module (git HEAD copy, $S/e5r/port/task5_old.py) and the
+  new one for 3 smoke steps with the stage's clock frozen (its schedules read wall time; frozen at progress 0:
+  lr 2e-4, mse_w 1, ot_w 0.1, so the anchor and OT terms were active) -> identical training rows and E_img /
+  E_wm weights. A first run with the real clock differed in lr / mse_w / ot_w / g_loss and the weights; freezing
+  the clock removed every difference. Docs: postmortem Task 5 root cause 10 "Fix (opt-in)", run plan step 3
+  (OVERRIDE '{"wm_score": "mscrps"}'; add "batch": 16 if memory runs out; second arm in a new folder with
+  copied vae/ and sr/), notebook 05 settings comment and guide paragraph.
   READINGS MS AGAINST ES ON THE GPU, fixed ~09:00 UTC before any GPU run of MS (wm_ab_report.compare_pair):
   E1 stroke F1 at t4, a difference >= 0.05 favours the higher; E2 a run's energy score is "not worse" if <= 1.05x
   the other's at every horizon. Better: E1 favours it and its energy score is not worse; on an E1 tie, the run
