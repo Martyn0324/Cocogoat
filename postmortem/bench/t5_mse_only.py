@@ -13,7 +13,8 @@ evaluation also logs "fade": the mean brightness of the decoded
 predicted frames over that of the decoded real frames at horizons 1, 4 and the last (1.0 = no fading, 0 = black).
 E5 options: --loss energy (energy score over two rollouts per context instead of the MSE terms: a proper scoring
 rule, minimised by the true distribution of futures rather than by their mean), --ens K (every 500 steps, K
-samples per held-out clip: ensemble-mean MSE, spread and energy score), --train_eval N (the same metrics on N
+samples per held-out clip: ensemble-mean MSE, spread and energy score; "hold_energy" is E[pred^2] / E[real^2] per
+horizon for the single sample), --train_eval N (the same metrics on N
 training clips, for memorisation) and --save. These evaluations restore the random state, so they leave the
 training run unchanged.
 
@@ -155,6 +156,8 @@ def main():
             r = {"step": step,
                  "hold_wm": [(preds[:, k].float() - zh[:, cfg.ctx + k]).square().mean().item()
                              for k in range(H)],
+                 "hold_energy": [(preds[:, k].float().square().mean() / zh[:, cfg.ctx + k].square().mean()).item()
+                                 for k in range(H)],
                  "hold_copy": copy, "hold_ctx": (ctxp.float() - zh[:, 1:cfg.ctx]).square().mean().item(),
                  "hold_copy_ctx": copy_ctx, "fade": fade, "sec": time.time() - t0}
             if a.train_eval:
