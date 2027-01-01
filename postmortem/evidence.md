@@ -631,6 +631,23 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   1.570. The cap's model is below the shrunken copy at t1-t6 and fades; the control is above zeros from t2 on.
   E4's MSE-only arm M0 (beta1 0) fades from step 100: fade 0.17 / 0.03 / 0.02 at steps 100 and 200 (t1 / t4 / t8
   MSE 0.317 / 0.819 / 0.908, then 0.289 / 0.767 / 0.916).
+- E4 result (bench/t5_mse_only.py, 6000 steps, 1 thread each; criteria in CHECKPOINT.md before the results).
+  Held-out latent MSE t1 / t4 / t8 and fade t1 / t4 / t8:
+
+  | step | M0 (Adam beta1 0) | M9 (beta1 0.9) | M9 / M0 at t4 |
+  |---|---|---|---|
+  | 2000 | 0.224 / 0.614 / 0.813; 0.28 / 0.03 / 0.02 | 0.224 / 0.610 / 0.789; 0.33 / 0.05 / 0.03 | 0.993 |
+  | 4000 | 0.202 / 0.570 / 0.731; 0.39 / 0.05 / 0.03 | 0.201 / 0.569 / 0.766; 0.42 / 0.06 / 0.03 | 0.997 |
+  | 6000 | 0.195 / 0.557 / 0.716; 0.41 / 0.06 / 0.03 | 0.192 / 0.560 / 0.768; 0.41 / 0.07 / 0.05 | 1.005 |
+
+  Readings: momentum hypothesis refuted (ratio within 0.95-1.05 at all three steps); M0's t4 falls 2.4% from
+  4000 to 6000 (slow learning, between the "still learning" and "plateau" limits); both fade. Against the
+  shrunken copy, t1..t8: M0 0.59 0.56 0.61 0.65 0.68 0.70 0.72 0.74; M9 0.58 0.56 0.61 0.65 0.69 0.73 0.77 0.80.
+- The A/B's models post hoc with 4 samples per clip (t5_mse_only.py --steps 0 --init_ckpt ... --ens 4
+  --train_eval 40; held-out t1..t8). ctrl: training / held-out t1 MSE 1.09; latent energy ratio 0.93-1.09;
+  ensemble spread 0.000 0.022 0.039 0.059 0.051 0.044 0.043 0.057; ensemble-mean MSE 0.346 ... 1.521 (its single
+  sample 0.346 ... 1.570). cap: 1.08; energy 0.90 0.82 0.70 0.61 0.57 0.54 0.53 0.54; spread 0.010 ... 0.072;
+  ensemble-mean MSE 0.240 ... 0.966. Neither memorises; both nearly ignore their noise input.
 - How shrunken latents decode (bench/shrink_decode.py; 2027-01-01 ~00:21 UTC). Decoding alpha x (normalised latent)
   of real images, relative to the unshrunk decode (brightness / contrast = per-image std):
 

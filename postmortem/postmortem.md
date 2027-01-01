@@ -500,11 +500,22 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
      E[pred^2] / E[gt^2] per horizon (`zero_latent_mse`, `shrunk_copy_latent_mse`, `wm_latent_energy`; alpha is
      fitted once per session on fixed training clips). In Colab's `worldgan/metrics.jsonl`, a world model has
      learned motion only when it is below `shrunk_copy_latent_mse` with `wm_latent_energy` near 1.
-   - *Open* (investigation E4, criteria in CHECKPOINT.md before its results): MSE-only training fades as well,
-     from step 100 on (t+1 at 17% brightness). E4 trains it for 6000 steps (the A/B ran ~2550), with Adam
-     beta1 = 0 against 0.9, to see whether steps or momentum let it learn the motion. Other suspects, *not
-     tested*: the motion is small for the latent grid (2-4 px per frame, a quarter to half of an 8 px latent
-     cell), and an MSE target with an uncertain future pulls predictions toward the mean.
+   - Neither length nor momentum is the cause (investigation E4, criteria fixed in CHECKPOINT.md before its
+     results; evidence.md). Trained on the MSE terms alone for 6000 steps (the A/B ran ~2550), the world model's
+     held-out latent MSE keeps falling slowly (t+4: 0.614 / 0.570 / 0.557 at steps 2000 / 4000 / 6000) and stays
+     26-44% below the shrunken copy, yet its decoded predictions fade from the first frames (t+8 at 3%
+     brightness). It learns some of the motion and renders it as the mean of the possible futures. Adam with
+     beta1 = 0.9 instead of 0 changes nothing (t+4 ratio 0.99-1.01 at all three steps). The A/B's two models,
+     checked post hoc on 40 training and 40 held-out clips with 4 samples each, do not memorise (training /
+     held-out t+1 MSE 1.08-1.09) and nearly ignore their noise input (ensemble spread <= 0.072, the latents'
+     variance being 0.99): the critics did not make the world model stochastic.
+   - *Candidate fix under test* (E5 and E5b, criteria fixed before any result): train the rollout on a proper
+     scoring rule over two samples per context instead of MSE, so the best answer is the distribution of futures,
+     not their mean. E5 uses the energy score of whole latent frames. On toys it always penalises the mean but
+     cannot tell structure from noise of the right size at this frame size (1024 values; evidence.md, "Energy
+     score: what it sees as the event grows"), so E5b adds multi-scale CRPS (`multiscale_crps`) and one noise
+     vector per frame shared by all tokens. Other suspect, *not tested*: the motion is small for the latent grid
+     (2-4 px per frame, a quarter to half of an 8 px latent cell).
 
 **Not changed: the critics' R1/R2 schedules** (the latent part tested on the bench; no Task 5 run has trained
 yet). D_img decays gamma

@@ -354,7 +354,7 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   (between "still learning" and "plateau": slow). Both fade (fade_t8 0.03 / 0.05) while both beat the shrunken
   copy at every horizon (0.56-0.80x). Post hoc, the A/B's models (--steps 0, 40 held-out and 40 training clips,
   4 samples each): ctrl train/held-out t1 1.09, latent energy 0.93-1.09, ensemble spread <= 0.06; cap 1.08,
-  energy 0.90 (t1) -> 0.53 (t8), spread <= 0.07. Neither memorises; both nearly ignore their noise input.
+  energy 0.90 (t1) -> 0.53 (t8), spread <= 0.072. Neither memorises; both nearly ignore their noise input.
   E5b, readings fixed 2027-01-01 ~01:55 UTC (the commit that adds this text), before any E5b run and before any
   E5 result was read: of ES's log only its step-0 line (the untrained model) had been seen. Why: the toys show the
   whole-frame energy score losing its sensitivity to structure at E5's frame size. Candidates: multi-scale CRPS
