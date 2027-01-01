@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~00:17 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~00:27 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -326,6 +326,11 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   - R3 better distributional forecast: ES ens_es < TW's ens_es at every horizon.
   - R4 structure (visual, the 6000 grid): ES samples show digit strokes, not speckle, at t4 in >= 3 of the 4
     clips, judged against the decoded real frames (row 2).
+  - R1b (ADDED 00:27 UTC, before any E5 run; R1-R4 unchanged): ES single-sample latent energy ratio
+    (hold_energy, commit 8b95781) within 0.8-1.25 at t1, t4 and t8. Reason: bench/shrink_decode.py showed
+    the rehearsal VAE turns a 10% latent shrinkage into a frame 32% as bright, so the brightness ratio of R1
+    exaggerates shrinkage on this VAE; the energy ratio transfers to other VAEs. Reported beside R1; the verdict
+    rule is unchanged (R1b does not replace R1).
   Verdict: "fixes fading (MSE-only setting)" if R1-R4 pass; "restores energy with unstructured noise" if R1 and
   R3 pass and R4 fails; "fails" if R1 fails; otherwise "mixed", reported reading by reading. Memorisation (TW):
   train_wm <= 0.8x hold_wm at t1 at 6000 -> present. Predictions: R1 and R3 pass, R2 passes, R4 uncertain.
