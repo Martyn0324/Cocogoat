@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~14:50 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~14:55 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -548,6 +548,9 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   the wm_score comment was added to notebooks/05_task5_world_gan_1024.ipynb but not to tools/make_notebooks.py
   (the notebooks' source). Fixed in the generator (the "haar" wording); the test passes. Lesson: after editing a
   notebook, run the notebook test (or the full suite), not only the task's tests.
+  FULL SUITE after the fix (ended 14:55 UTC): 99 passed in 308 s (warnings only: torchvision's "pretrained"
+  deprecation in the LPIPS test, and fid.py's KID dividing by m (m - 1), which is 0 when a smoke test scores a
+  single sample: m = min(subset, reals, fakes) = 1 gives NaN KID there; real evaluations score thousands).
   GPU A/B (user ~07:50: "I think ES was doing better than TW there... we'd need to do it in Colab, at least using
   a Tesla T4 GPU"; asked for a notebook, supersedes the E6 question): notebooks/06_world_model_loss_ab.ipynb (+
   .md). TW and ES at 6000 steps (the CPU schedule) and 30000 (5x longer), same bench with --device cuda, same VAE
