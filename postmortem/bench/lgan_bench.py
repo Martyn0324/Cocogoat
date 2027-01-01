@@ -247,7 +247,7 @@ def main():
         torch.set_rng_state(st["rng"])
         # resume.pt is written after step N's evaluation and before its training step: redo that training step from
         # the saved random state, skipping the evaluation already logged, as the uninterrupted run continued (the
-        # loop used to restart at N + 1, one update fewer and the random stream one step ahead)
+        # loop used to restart at N + 1: one update fewer, each later step drawing the previous step's random numbers)
         start, t0, resumed = st["step"], time.time() - st["elapsed"], True
         print(f"resumed at step {start} (its training step)", flush=True)
     for step in range(start, args.steps + 1):

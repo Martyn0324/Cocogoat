@@ -98,8 +98,9 @@ def prec_recall(real: np.ndarray, fake: np.ndarray, k: int = 3) -> tuple[float, 
 # ------------------------------------------------------------------------------------------
 class TGenerator(Generator):
     """Generator whose class input is scaled by cond_scale (0 = unconditional). The first mapping layer is linear,
-    so W [z; s e(c)] = W_z z + s W_e e(c): the paper's 'lambda_t * FC(E(c)) added to the first mapping layer'."""
-    cond_scale = 1.0
+    so W [z; s e(c)] = W_z z + s W_e e(c): the paper's 'lambda_t * FC(E(c)) added to the first mapping layer'.
+    cond_scale is the base class's buffer (1 at construction; a class attribute here, as before the Task 1 port
+    gave Generator the buffer, makes register_buffer refuse the name and the bench fail to build G)."""
 
     def mapping_w(self, z, c=None):
         parts = [normalize_2nd_moment(z)]
@@ -338,16 +339,19 @@ def main():
 
     t0 = time.time()
     hist = []
-    start = 0
+    start, resumed = 0, False
     ck = out / "resume.pt"
     if ck.exists():  # resume after an interrupted run (worker restarts kill background jobs)
         st = torch.load(ck, weights_only=False)
         G.load_state_dict(st["G"]); D.load_state_dict(st["D"]); G_ema.model.load_state_dict(st["G_ema"])
         opt_G.load_state_dict(st["opt_G"]); opt_D.load_state_dict(st["opt_D"])
         torch.set_rng_state(st["rng"])
-        start, t0 = st["step"] + 1, time.time() - st["elapsed"]
-        print(f"resumed at step {start}", flush=True)
-    if args.probe_aug:
+        # resume.pt is written after step N's evaluation and before its training step: redo that training step from
+        # the saved random state, skipping the evaluation already logged, as the uninterrupted run continued (the
+        # loop used to restart at N + 1: one update fewer, each later step drawing the previous step's random numbers)
+        start, t0, resumed = st["step"], time.time() - st["elapsed"], True
+        print(f"resumed at step {start} (its training step)", flush=True)
+    if args.probe_aug:  # labelled with the loaded checkpoint's step (it was that step + 1)
         probe_aug(D, G_ema.model, sample_real, K, prior if K else None, args, start)
         return
     for step in range(start, args.steps + 1):
@@ -355,14 +359,16 @@ def main():
         if args.transition:
             ts, te = args.transition
             lam = min(max((progress - ts) / max(te - ts, 1e-8), 0.0), 1.0)
-            G.cond_scale = G_ema.model.cond_scale = D.proj_scale = lam
+            G.cond_scale.fill_(lam)  # a buffer: filled in place, as Task 1 does
+            G_ema.model.cond_scale.fill_(lam)
+            D.proj_scale = lam
         lr = cosine_interp(*args.lr, progress)
         beta2 = cosine_interp(*args.beta2, progress)
         slot.gamma = log_cosine_interp(*args.gamma, progress)
         critic.p = cosine_interp(*args.aug_p, progress)
         for opt in (opt_G, opt_D):
             set_optimizer_hparams(opt, lr=lr, beta2=beta2)
-        if step % args.eval_every == 0:
+        if step % args.eval_every == 0 and not (resumed and step == start):
             rec = evaluate(step)
             rec.update({k: float(np.mean([h[k] for h in hist])) for k in hist[0]} if hist else {})
             rec.update(elapsed=time.time() - t0, gamma=slot.gamma, aug_p=critic.p, lr=lr)

@@ -84,8 +84,8 @@ def _tiny_bench_run(tmp_path, monkeypatch, out):
 
 def test_a_resumed_run_ends_exactly_as_the_uninterrupted_one(tmp_path, monkeypatch):
     """resume.pt is written after step N's evaluation and before its training step. A resumed run must redo that
-    step from the saved random state and not log step N again; it used to restart at N + 1, one update short with
-    the random stream a step ahead, so a restart changed the run's result."""
+    step from the saved random state and not log step N again; it used to restart at N + 1, one update short, each
+    later step drawing the previous step's random numbers, so a restart changed the run's result."""
     import json
     import shutil
 

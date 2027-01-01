@@ -139,21 +139,24 @@ def main():
         return dict(step=step, psnr=p, lpips=lpv, fd=fd, fd_floor=floor)
 
     t0, hist = time.time(), []
-    start = 0
+    start, resumed = 0, False
     ck = out / "resume.pt"
     if ck.exists():
         st = torch.load(ck, weights_only=False)
         vae.load_state_dict(st["vae"]); D.load_state_dict(st["D"])
         opt.load_state_dict(st["opt"]); opt_D.load_state_dict(st["opt_D"])
         torch.set_rng_state(st["rng"])
-        start, t0 = st["step"] + 1, time.time() - st["elapsed"]
-        print(f"resumed at step {start}", flush=True)
-    if args.stop_at and start > args.stop_at:
-        print(f"already past --stop_at {args.stop_at}", flush=True)
+        # resume.pt is written after step N's evaluation and before its training step: redo that training step from
+        # the saved random state, skipping the evaluation already logged, as the uninterrupted run continued (the
+        # loop used to restart at N + 1: one update fewer, each later step drawing the previous step's random numbers)
+        start, t0, resumed = st["step"], time.time() - st["elapsed"], True
+        print(f"resumed at step {start} (its training step)", flush=True)
+    if args.stop_at and start >= args.stop_at:  # its checkpoint is at (or past) the stop: nothing left to do
+        print(f"already at --stop_at {args.stop_at}", flush=True)
         return
     for step in range(start, args.steps + 1):
         progress = step / args.steps
-        if step % args.eval_every == 0 or step == args.steps:
+        if (step % args.eval_every == 0 or step == args.steps) and not (resumed and step == start):
             rec = evaluate(step)
             if hist:
                 rec.update({k: float(np.mean([h[k] for h in hist if k in h])) for k in hist[-1]})
@@ -167,7 +170,7 @@ def main():
             torch.save({"vae": vae.state_dict(), "D": D.state_dict(), "opt": opt.state_dict(),
                         "opt_D": opt_D.state_dict(), "step": step, "elapsed": time.time() - t0,
                         "rng": torch.get_rng_state()}, ck)
-            if step == args.stop_at:
+            if args.stop_at and step == args.stop_at:  # 0 (the default) = no stop (it stopped at step 0)
                 break
         lr = cosine_interp(*args.lr, progress)
         set_optimizer_hparams(opt, lr=lr)

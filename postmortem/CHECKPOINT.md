@@ -109,7 +109,7 @@ OMP_NUM_THREADS=1 while benches run: with default threads one smoke test took 15
 FOURTH RESTART 2027-01-01 ~20:46 UTC (uptime 36 s at 20:47:54; scratchpad, repo and venv kept) killed F3, F4, D1,
 the F3 snapshot script, the after-run chains and the watcher. Found while relaunching: lgan_bench.py resumed at
 N + 1 from a resume.pt written after step N's evaluation and before its training step, so a resumed run was one
-update short and its random stream a step ahead (a resume changed the result). Fixed: it redoes step N from the
+update short and each later step drew the previous step's random numbers (a resume changed the result). Fixed: it redoes step N from the
 saved random state and skips the evaluation already logged. Checked on the real bench ($S/f4/rc/rc.sh: F4's
 arguments, 6 steps, evaluations at 0/3/6, resumed from the step-3 resume.pt): the fixed code's final.pt equals the
 uninterrupted run's in all 194 tensors and its step-6 row matches; the committed code's differs in all 194. Unit
@@ -122,7 +122,14 @@ of its 4000 updates fewer and went on with another random stream, which is anoth
 recipe (as a reseed). I keep their verdicts: one update in 4000 is far below the effects the readings measure,
 and these single-seed runs already carry seed noise. vae_bench.py and gan_bench.py have the same N + 1 resume
 (C0, C1, C2 branched at 7001 from the same copied resume.pt, so alike; V_resize resumed at 1); wm_pan_bench.py
-and t5_mse_only.py resume at N. Resumed now with the fix: F3 at its step-3000 training step (20:58), F4 at step
+and t5_mse_only.py resume at N. Both fixed the same way in the next commit (tests/test_bench_resume.py fails on their old
+resume with the two fixes below applied, and passes now), with two bugs those tests found: gan_bench.py could not
+build its generator since 55ae198 (Task 1's transitional-conditioning port gave Generator a cond_scale buffer; the
+bench's class attribute of that name makes register_buffer refuse it: KeyError; every gan_bench run predates the
+port, the last C_trans at 12-31 10:13, so no result is affected), and vae_bench.py stopped after step 0's
+evaluation whenever --stop_at was left at 0 (since 3f7575c; the four runs since, C0-C2 and GRN, all passed
+--stop_at). Evidence.md's F1 passage ("not checked bit for bit") corrected. Full suite 21:24 UTC: 112 passed in 429 s (the two
+bench test files rerun after a comment-only rewording: 7 passed). Resumed now with the fix: F3 at its step-3000 training step (20:58), F4 at step
 0 (20:58; its resume.pt was from the step-0 evaluation); D1 (t5_mse_only.py, already exact) from its step-1000
 checkpoint (20:49; rows 1100-1200 are recomputed, the json is rewritten from the checkpoint's rows).
 Relaunch after another restart (each script is idempotent and resumes): `for f in $S/dec/f3.sh $S/dec/f4.sh
@@ -1004,6 +1011,9 @@ restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced a
 "text prompts stay out": wrong for Task 5, corrected in the next reply.
 
 ## Noted, not acted on
+- torch 2.16: F.pixel_unshuffle on an empty batch returns its input unchanged (checked), so the VAE's encoder
+  fails on one (channel-count error in the down-sampler's 1x1 conv). The product's only fit_latent_stats call
+  (task2_world.py) passes 512 frames; the VAE bench's end-of-run fit needs >= 4000 training images.
 - data/images.py load_array_images caches `<stem>_u8.npy` by file name only (local and Drive caches): a dataset
   replaced under the same name would be served stale. Not linked to any observed failure; a cheap guard would
   compare the source's shape or mtime.

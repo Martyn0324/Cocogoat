@@ -633,12 +633,19 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
     decoder only on the encoder's posterior samples) or the adversarial gradient does.
   F1 resumed twice from its checkpoints (container restart: at step 1001; OOM kill at 07:47, my error: at step
   2501). The checkpoint restores the generator, EMA, critics, decoder, all optimisers and torch's random state (the
-  bench's only random source; not checked bit for bit on this bench); the FD ratio shows no jump at either resume
+  bench's only random source). Checked bit for bit later (2027-01-01 ~21:00 UTC, after the fourth container
+  restart): the resume was not exact. The checkpoint is written after step N's evaluation and before its training
+  step, and the bench restarted at N + 1, so F1 ran 3998 of its 4000 updates and from each resume on drew the
+  previous step's random numbers (F3's sequence, one step behind after 1001 and two after 2501). Fixed in ae3704b
+  (a test resumes a run and compares it with the uninterrupted one bit for bit). The same holds for every run of
+  this bench and of the VAE and pixel-GAN benches resumed before the fix: F2 (at 2501), L_def and L_hold (at 1),
+  L_lat (1501), V_resize (1); C0-C2 branched at 7001 from one copied checkpoint, all alike. I keep the verdicts:
+  one or two updates in thousands are far below what the readings measure. The FD ratio shows no jump at either resume
   (1.023x at 1000, 1.051x at 1500; 1.185x at 2500, 1.217x at 3000). My reading, not tested (contradicted by the
   decoder swap above): either the decoder's adversarial gradient absorbs part of the critic's pressure that should
   reach the generator, or the decoder moving during the stage (the generator chases a changing map) slows the
-  generator. F3 (the anchor alone, `--dec_adv 0`, the same random draws) was to separate the two; its readings were
-  fixed at ~05:15 UTC, before it started (CHECKPOINT.md).
+  generator. F3 (the anchor alone, `--dec_adv 0`, the same random draws up to step 1000, then offset as above) was
+  to separate the two; its readings were fixed at ~05:15 UTC, before it started (CHECKPOINT.md).
 
 ## Task 5 dress rehearsal and the wm_adv_cap A/B (bench/t5_rehearsal.py; 2026-12-31)
 - Setup: Task 5's own run() with prepare_data and the feature network monkeypatched: coloured Moving MNIST (2
