@@ -704,6 +704,12 @@ points had to be checked before reading E5. All runs: CPU, 1 thread, seconds to 
   | multi-scale CRPS (pool 1-64) | per value | 0.669 / 0.652 / 0.743 | 0.162-0.168 | 0.090-0.091 |
   | multi-scale CRPS (pool 1-64) | global | 0.787 / 0.757 / 0.790 | 0.161-0.163 | 0.089-0.090 |
   | MSE (seed 0) | global | 0.368, peaks at 34 of 64 positions | 0.223 | 0.128 |
+  | Haar CRPS (averages + half-cell differences; added ~02:03) | per value | 0.745 / 0.754 / 0.739 | 0.160-0.162 | 0.091 |
+  | Haar CRPS | global | 0.796 / 0.774 / 0.767 | 0.160 | 0.090-0.091 |
+
+  With 8 samples per input instead of 2 (global noise, seed 0 only; scratch variant of the script): energy score
+  0.814, multi-scale CRPS 0.829, Haar CRPS 0.813. More samples help every loss, the energy score most (0.716 ->
+  0.814), and shrink the differences between them; none reaches real samples.
 
   The energy-score generator gets within 0.4-1.1% of the true distribution's score (0.157) with partly formed
   blobs: the score has little left to say about structure. Per-element CRPS alone gives the least structure,
@@ -725,4 +731,26 @@ points had to be checked before reading E5. All runs: CPU, 1 thread, seconds to 
   dimension: Pinson & Tastu (2013) and Alexander et al. (arXiv 2101.12693), seen in search results only; a
   dissent, arXiv 1910.07325, likewise. Variogram score for dependence: Scheuerer & Hamill, MWR 143(4), 2015.
   Random 1-D projections as a linear-cost distribution match: LeJEPA (Balestriero & LeCun, arXiv 2511.08544).
-  No world model trained on the energy score was found.
+  No world model trained on the energy score was found. CORRECTED ~02:10 UTC after a targeted search: the energy
+  score has been used with JEPA before. ProSMIN (Vahidi et al., LMU Munich, arXiv 2309.02048, 2023) predicts a
+  Gaussian over latent representations and trains it with the energy score (and a kernel score). Energy T-JEPA
+  (an unpublished text JEPA, GitHub TracDucAnh/Energy-T-JEPA) gives its predictor a noise input and trains K = 16
+  samples with the energy score (beta 1.5): it ties MSE on GLUE at 10M sentences, at 2.8x the pretraining
+  compute, single runs. Branch-JEPA (City University of Hong Kong and Tencent, alphaxiv 2607.05238, 2026) trains
+  K = 6 predictor branches with a router on a probability-weighted energy score (Argoverse 2 trajectories: energy
+  score 5.8-6.5% better than matched assignment and transport objectives). No LeCun-authored use was found: his
+  group's JEPA world models train deterministic predictors on squared L2 error ("energy" = prediction error) with
+  VICReg or SIGReg, random 1-D projections tested for Gaussianity (EB-JEPA, arXiv 2602.03604; LeWorldModel, arXiv
+  2603.19312); neither discusses multimodal futures or scoring rules. VJEPA (Huang, arXiv 2601.14354) makes JEPA
+  probabilistic with a variational objective instead.
+- Why the whole-vector score misses structure (bench/score_projection_check.py; D = 256). The energy score equals
+  C_d x the mean CRPS of 1-D projections onto uniformly random directions (the energy distance as an average of
+  projected 1-D distances, Baringhaus & Franz 2004, as cited by arXiv 1911.02753; checked: 1.4186 vs 1.4201 for
+  the truth, 1.4262 vs 1.4282 for its Gaussian twin with the same mean and covariance). Most projections of
+  high-dimensional data are nearly Gaussian (Diaconis & Freedman, Ann. Statist. 12(3), 1984): the projected
+  truth's median excess kurtosis is -0.13 along random directions and 24.0 along averages of 8 neighbouring
+  values. So along random directions the twin scores 0.6% worse than the truth, along the local averages 43%
+  worse. The energy score weighs all directions alike and so sees mostly means and covariances; scoring chosen
+  directions where the data are not Gaussian (local averages, local differences) keeps the structure. Weather
+  models already use pooled and multi-scale CRPS, chosen empirically; no source read derives it this way or
+  uses it for a latent video world model or a JEPA.

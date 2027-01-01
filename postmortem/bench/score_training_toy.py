@@ -1,10 +1,11 @@
 """Train a small generator on "one blob at a random position" (D = 64) with each loss and each noise design.
 
-Usage: python postmortem/bench/score_training_toy.py es,crps,ms[,mse] [seed]   (CPU, ~1 min per arm)
+Usage: python postmortem/bench/score_training_toy.py es,crps,ms,haar[,mse] [seed]   (CPU, ~1 min per arm)
 noise: 'dim' = one noise value per output position (like the world model's per-token noise);
        'glob' = one shared 8-dim vector per sample (like FGN's global noise, arXiv 2506.10772).
 loss:  'es' = energy score of the whole vector; 'crps' = per-element fair CRPS; 'ms' = per-element CRPS of the
        signal average-pooled at scales 1..64 (cocogoat.losses.multiscale_crps does the same on 2-D frames);
+       'haar' = the same plus the CRPS of half-cell differences (Haar wavelet details) at each scale;
        'mse' = reference (run with 'glob' noise only).
 Structure metric: cosine similarity of each sample with its best-matching single blob (true samples: 0.978), and
 how many of the 64 positions the samples' peaks reach. Results: postmortem/evidence.md.
@@ -45,6 +46,20 @@ def run(noise, loss, steps=3000, bs=256):
             L = energy_score(x, y, event_dims=1)
         elif loss == "crps":
             L = energy_score(x.unsqueeze(-1), y.unsqueeze(-1), event_dims=1)
+        elif loss == "haar":  # CRPS of Haar coefficients: cell averages (as "ms") plus half-cell differences
+            L, n_terms = 0, 0
+            for k in (1, 2, 4, 8, 16, 32, 64):
+                xa = F.avg_pool1d(x.reshape(-1, 1, D), k).reshape(2, bs, -1)
+                ya = F.avg_pool1d(y.reshape(-1, 1, D), k).reshape(bs, -1)
+                L = L + energy_score(xa.unsqueeze(-1), ya.unsqueeze(-1), event_dims=1)
+                n_terms += 1
+                if k > 1:  # detail: left half-cell average minus right half-cell average
+                    xh = F.avg_pool1d(x.reshape(-1, 1, D), k // 2).reshape(2, bs, -1)
+                    yh = F.avg_pool1d(y.reshape(-1, 1, D), k // 2).reshape(bs, -1)
+                    xd, yd = xh[..., 0::2] - xh[..., 1::2], yh[..., 0::2] - yh[..., 1::2]
+                    L = L + energy_score(xd.unsqueeze(-1), yd.unsqueeze(-1), event_dims=1)
+                    n_terms += 1
+            L = L / n_terms
         elif loss == "ms":  # multi-scale: per-element CRPS of average-pooled signals, scales 1..64
             L = sum(energy_score(F.avg_pool1d(x.reshape(-1, 1, D), k).reshape(2, bs, -1).unsqueeze(-1),
                                  F.avg_pool1d(y.reshape(-1, 1, D), k).reshape(bs, -1).unsqueeze(-1), event_dims=1)
