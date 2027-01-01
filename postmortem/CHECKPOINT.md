@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~14:07 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~14:09 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -518,6 +518,27 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   than copy from step 1000 (memorising, expected). Prediction wrong on "partial". Recorded: evidence.md "E6",
   postmortem.md root cause 10 (E6 bullet, LR5 marked running). LR5 at step 4100 at 14:06 (information only:
   held-out 0.148 / 0.437 at 4000, TW at 4000 0.202 / 0.570); readings at 6000 (~16:45-17:00).
+  E6 HA5, readings fixed 2027-01-01 ~14:09 UTC (the commit that adds this text), before it starts. Seen by then:
+  O16L5's result; HA's and MS4's results; LR5's in-run rows to step ~4100 (held-out single-sample MSE 0.148 /
+  0.437 at 4000; stroke F1 at t4 0.34 / 0.33 at 3500 / 4000, copy 0.19). Why: the suggested Task 5 anchor is
+  "haar" and O16L5 shows the default lr is too low here; if LR5 also passes, the combination is what Task 5 would
+  run, so test it on the bench first. Run: HA's exact options (--loss haar, 6000 steps, pace 1.667e-4, --ens 4,
+  --train_eval 40, --save) with --lr_mult 5; then its post-hoc evaluation (post_HA5.json, as the E5 arms).
+  Launcher $S/e6/e6c.sh; outputs $S/e6/HA5.json / .txt / .pt, post_HA5.json. ~3-4 h.
+  Readings at step 6000, against HA at step 6000:
+    H1 (learning): corrected 4-sample-mean latent MSE (ens_mean - spread / 4) at t1 and t4 against HA's (0.211 /
+    0.595): the lr helps the Haar model if <= 0.8x at both (<= 0.169 and <= 0.476); too high if any logged value
+    is non-finite or >= 1.1x HA's at t1 or t4; otherwise no clear effect.
+    H2 (strokes in place): stroke F1 at t4, in the run's evaluation and post hoc, against HA's (0.276 and 0.226):
+    better placed if both are >= 0.05 higher; worse if both are >= 0.05 lower; otherwise no clear difference.
+    Reported beside (no thresholds): R1 fade, R1b energy, energy score against TW and HA, R4 (my visual count on
+    HA5_rollout_06000.png, rows 2-3, column 8), D5 post hoc and its mean over the last 26 in-run evaluations (HA
+    0.171), train / held-out single-sample MSE at t4, LR5 beside it.
+  Consequences: LR5 lr-limited and H1 helps -> port an opt-in world-model lr multiplier to Task 5 (default 1:
+  the current schedule bit for bit, with a test), suggested with wm_score = "haar" for a Colab A/B (untested
+  with the critics); LR5 lr-limited and H1 no clear effect -> the multiplier only for the MSE anchor; LR5 not
+  lr-limited -> no port (HA5 reported as information); H1 too high -> not with "haar".
+  Prediction: H1 helps (LR5's held-out MSE at step 4000 is 0.73x / 0.77x TW's at the same step); H2 uncertain.
   GPU A/B (user ~07:50: "I think ES was doing better than TW there... we'd need to do it in Colab, at least using
   a Tesla T4 GPU"; asked for a notebook, supersedes the E6 question): notebooks/06_world_model_loss_ab.ipynb (+
   .md). TW and ES at 6000 steps (the CPU schedule) and 30000 (5x longer), same bench with --device cuda, same VAE
