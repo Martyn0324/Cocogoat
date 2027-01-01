@@ -969,3 +969,24 @@ points had to be checked before reading E5. All runs: CPU, 1 thread, seconds to 
   0.98 / 0.88 / 0.87) and 0.36 for ESG (t4 0.94 against 0.57): with shared noise the brightness rides on
   frame-wide offsets that change from draw to draw. The latent energy ratio (R1b) agrees within 0.035 for every
   arm.
+
+## E6: can the world model learn the bench's motion at all? (2027-01-01; readings fixed ~09:38 UTC, commit 6b1f156)
+Readings in CHECKPOINT.md ("E6 READINGS"), fixed before any E6 run; MSE loss and TW's bench options unless
+stated. The new --lr_mult option left the default path unchanged: with it at 1, TW's options stopped at step 200
+reproduced TW.json's rows at steps 0 / 100 / 200 exactly (every key but the time), and a 1-step smoke with 5
+printed the multiplied schedule (checked 11:20 UTC).
+- O16 (`--train_clips 16 --train_eval 16 --steps 3000 --pace 3.333e-4`: 16 training clips, the lr and beta2
+  schedules over 3000 steps; ended 12:25 UTC). Reading: single-sample latent MSE on its 16 training clips at step
+  3000: t1 0.176, t4 0.318 -> partial (fits if <= 0.10 at both; does not fit if t4 >= 0.36). Consequence as fixed:
+  both (data, steps or generalisation, and an optimisation or architecture limit).
+  - What "partial" means here: after 3000 steps of batch 16 (each training window seen ~90 times: 16 clips of 24
+    frames give 17 eight-frame windows each, mirrored or not, 544 in all), the model fits its own 16 clips no better than true frames shifted by
+    1-2 px would score (held-out references: 1 px 0.062-0.069, 2 px 0.20-0.22), and at t4 worse than a 2 px
+    shift. Its predictions fade even on those clips: decoded brightness 0.53 / 0.28 / 0.23 of the real frames at
+    t1 / t4 / t8 on the training clips (0.08 / 0.06 / 0.07 on the held-out clips).
+  - Still improving at the end: training-clip MSE at t4 0.388 at step 2000, 0.318 at 3000, with the lr already
+    near its floor (cosine 2e-4 -> 5e-5).
+  - Held-out MSE rose throughout (t1 0.325 at step 100 -> 0.372; t4 0.884 -> 1.202; t8 1.008 -> 2.210, worse than
+    copying the last frame from step ~1500 on at t8: copy 1.594): with 16 clips it memorises instead of
+    generalising, as expected; not a reading.
+  - Training-clip copy baseline (16 clips): 0.446 / 1.298 at t1 / t4; the model reaches 0.39x / 0.24x of it.
