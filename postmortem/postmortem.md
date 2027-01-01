@@ -662,9 +662,9 @@ own backward pass, which any trainer pays. Remaining levers, in order of size:
 **Image quality: the cap is the VAE decoder.** Every generated frame is a decoded latent, so nothing downstream can
 look better than the VAE's reconstructions: rFID 51 at 256 px, blur, and seams at latent-cell rows. The VAE got
 7.5k steps (1.5 h); Task 3's needed 39.5k to lose its seams.
-The decoder experiments asked for on 2026-12-31 (GRN, the KL weight, a decoder-only phase, the adversarial weight,
-decoder fine-tuning against real pixels) ran on Task 3's f8 bench VAE; `train_vae` is shared, so they apply to
-Task 5's VAE too: Task 3 root cause 2 (c), (f), (g).
+The decoder experiments asked for on 2026-12-31 ran on CPU benches: GRN, the KL weight, a decoder-only phase and
+the adversarial weight on an f8 bench VAE with Task 3's latent shape, and decoder fine-tuning against real pixels on
+the f4 latent-GAN bench; `train_vae` is shared, so they apply to Task 5's VAE too: Task 3 root cause 2 (c), (f), (g).
 1. Longer VAE budget (run plan step 3). Seams: the resize up-sampler, now the Task 3 and Task 5 setting (f4 and f8
    benches: no seams, and sharper at equal steps and at equal compute; Task 5 root cause 4).
 2. Train the VAE on 128 px random crops of the 256 px frames (*done*, now Task 5's setting, tested): 3.5x fewer
