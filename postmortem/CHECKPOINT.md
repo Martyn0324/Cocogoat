@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~19:21 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~19:38 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -808,6 +808,33 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   1869.1, another draw). Reconstructions 0.837x D0's. So the anchor alone (no adversarial gradient) already
   makes generated latents decode 9-14% worse at step 2500, while reconstructions improve 16%; F1's decoder at
   step 4000: 15-20% worse, reconstructions 26% better. Snapshots 3000 / 3500 and the full swap at 4000 follow.
+  THE USER'S THEORY (~19:30 UTC, from their own latent-GAN experiments): the encoder puts its latents in a
+  particular distribution and the generator starts elsewhere, so generated samples are worse early; as the
+  generator is pushed toward the encoder's distribution (the one the decoder is tuned to), they get better. A KL
+  loss pulling the generator to the encoder's statistics gave them complete mode collapse; the latent critic is a
+  better regulariser. Their proposal: train the decoder on reconstruction alone at first and raise the
+  generative (adversarial) part as the generator fits the decoder. Already seen (bench logs, descriptive): the
+  coarse statistics match by step ~2000 in every run (generated latents' global std 0.98-1.01 vs 1.00; share of
+  spectral energy above half Nyquist 0.495-0.503 vs 0.498; at step 0: 0.812), while the tuned decoders are
+  9-20% worse on generated latents at steps 2500-4000; the logged FD ratio F1 / F2 rose over training (1.03 at
+  500, 1.05 at 2000, 1.13 at 2500, 1.19 at 3500, 1.16 at 4000) with both the decoder and the generator moving.
+  Readings fixed ~19:38 UTC (the commit that adds this text), before computing any of them:
+  U1 (does a tuned decoder's penalty shrink as the generator trains?): F1's final decoder D_F1 held fixed; F3's
+  EMA generator at steps 2500, 3000, 3500 (snapshots) and 4000 (final.pt), the same latent draws (seed 0).
+  Penalty dFD(s) = FD(G_F3@s, D_F1) - FD(G_F3@s, D0). Noise: dFD at step 2500 recomputed on a second draw
+  (seed 1); e = |difference|. Shrinks if dFD(4000) <= 0.8 x dFD(2500) and the fall is > 3e; grows if dFD(4000)
+  >= 1.2 x dFD(2500) and the rise is > 3e; else no clear change. The user's theory predicts "shrinks"; my
+  prediction: no clear change (at step 2500 D_F3 added a similar 142-182 to generators of quite different
+  quality). D_F1 was trained with none of F3's generators, so no co-adaptation enters. Beside: the ratios; the
+  same with D_F3@4000 held fixed (after F3 ends; its own step-4000 generator co-adapted to it); dFD against
+  FD(G, D0) for all seven generators.
+  A1 (does the adversarial part help the decoder on generated latents? the second half of the proposal needs
+  it): S1 of D_F1 vs S1 of D_F3@4000 on L_hold's and F2's latents: helps if S1(D_F1) <= S1(D_F3) - 0.05 for
+  both, hurts if >= + 0.05 for both, else no clear difference. Prediction: no clear difference (at dec_adv 0.1
+  the adversarial gradient is a tenth of the anchor's).
+  If U1 shrinks and A1 helps: the ramp (dec_adv from 0 up over the run) is the next test; otherwise the ramp's
+  premises fail on this bench's budget (they may still hold closer to convergence, which the bench does not
+  reach: FD ~1300 against the decoder's 209).
  (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
   gives readable results from "Run all"). Done ~17:33 UTC, not yet run on a GPU:
   - ARMS = TW, ES, HA ('--loss haar', the CPU run's options); MS stays optional. READINGS FOR HA, fixed ~17:18 UTC
