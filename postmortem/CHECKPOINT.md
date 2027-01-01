@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~19:11 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~19:21 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -801,6 +801,13 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   draws as above), fd_rec / PSNR, and F3's own generator at that step with D0 and with its decoder. With step
   4000 from the full swap: does the decoder's effect on generated latents grow or shrink with training? F1 has no
   such snapshots (its resume file was overwritten).
+  SNAPSHOT 2500 (ended 19:20 UTC; $S/dec/decswap/snap_s2500.txt / .json; information only). Checks: L_hold with D0
+  = part 1's 1268.9313; D_F3@2500's fd_rec 175.0 and PSNR 23.16 dB = F3's logged step 2500. D_F3@2500 on the
+  step-4000 latents: L_hold 1451.0 (1.143x D0's; mean 768.2 + cov 682.8, precision 0.105), F2 1490.4 (1.105x;
+  precision 0.097); F3's own step-2500 generator 1843.0 with its decoder vs 1688.0 with D0 (1.092x; logged
+  1869.1, another draw). Reconstructions 0.837x D0's. So the anchor alone (no adversarial gradient) already
+  makes generated latents decode 9-14% worse at step 2500, while reconstructions improve 16%; F1's decoder at
+  step 4000: 15-20% worse, reconstructions 26% better. Snapshots 3000 / 3500 and the full swap at 4000 follow.
  (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
   gives readable results from "Run all"). Done ~17:33 UTC, not yet run on a GPU:
   - ARMS = TW, ES, HA ('--loss haar', the CPU run's options); MS stays optional. READINGS FOR HA, fixed ~17:18 UTC
