@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~03:18 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~04:34 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -405,6 +405,9 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   $S/e5b/post_<arm>.json). The killed runs' outputs are in $S/e5/killed/: the restarted runs must reproduce their
   rows exactly (TW to step 2300, ES to 1700), which checks that saving checkpoints leaves the run unchanged.
   ETAs: F2 ~04:45, TW ~05:35, ES ~07:25, MS ~09:00, MSG ~09:50, ESG ~11:40, F1 ~12:30 (UTC).
+  Seen by 04:31: the restarted TW and ES reproduce the killed runs' rows exactly (TW steps 0-2300, ES 0-1700;
+  e5r/checks.log, last written 04:16), so saving checkpoints leaves a run unchanged. F2 ended at 04:31 (step
+  4000; E3 reading below and in evidence.md: inconclusive); compat_check.sh started at 04:31.
   E5c, readings fixed 2027-01-01 ~03:18 UTC (the commit that adds this text), before any E5c run. Seen so far:
   only in-run lines of the killed ES (to step 1700: latent energy 0.97-1.05, ensemble spread 0.25 at t1 and 0.80
   at t8, decoded brightness 0.22-0.62) and TW (to 2300: energy 0.22-0.72, brightness 0.02-0.32); no E5b output.
@@ -468,6 +471,9 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   reconstructions did not drift); hurts if FD >= 1.10x L_hold's or the image critic shows the failure
   signature (gap and pair spread climbing while FD stalls); else inconclusive. F2: same FD rule. Predictions:
   F2 worse than L_hold (the critic can win on the decoder's signature); F1 unknown.
+  F2 result (04:31): FD 1336.6 vs L_hold's 1250.7 at step 4000 (1.069x): inside 0.90x-1.10x; no failure
+  signature (pair spread falls 0.965 -> 0.620, FD keeps falling) -> inconclusive. The image critic's gap climbs
+  2.08 -> 2.82 while L_hold's falls 1.72 -> 1.11 (evidence.md, E3 table).
 Step cost (bench/vae_step_cost.py, 1 thread, interleaved, ~20:05 UTC; the VAE part of a step: forward, L1 +
 LPIPS + KL, backward; f8 bench config, 16 x 32 px crops): plain 722 ms, GRN 785 ms (+8.8%), decoder-only 616 ms
 (-14.8%); the critic's share of a full step dilutes both. Under the E1 rule (>= 20% cheaper) a decoder-only
@@ -511,7 +517,7 @@ restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced a
 ## Next steps
 1. When results land, fill the "running" items in postmortem.md: E5 (TW ~05:35, ES ~07:25: $S/e5/readings.py e5,
    post-hoc R5/D5, comparison with $S/e5/killed/ via $S/e5r/compare.py), E5b (~09:00-11:40; Task 5 root cause
-   10) and E3 (F2 ~04:45, F1 ~12:30; Task 3 root cause 2 (g)). (Done: pan proxy, L_hold vs L_def, L_lat,
+   10) and E3 (F2 done, inconclusive; F1 ~12:30; Task 3 root cause 2 (g)). (Done: pan proxy, L_hold vs L_def, L_lat,
    V_crop32, seams A/B, Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res, E1, E2, the cap A/B, E4.)
 2. Optional benches (CPU-cheap first): SR with a 1x1 conv before the last pixel shuffle (sr_bench; -24% SR
    FLOPs, quality unknown).

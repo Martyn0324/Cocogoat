@@ -557,6 +557,28 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   and that paper's supplementary table shows small gains for the V2 architecture under plain supervised training
   and larger ones with the pre-training (read from a search excerpt, not the full table); this VAE trains from
   scratch, with no masking.
+- E3, F2: the image critic sees training images as reals (`--img_real pixels`) with the decoder frozen, which
+  isolates the real-pixel critic. lgan_bench with L_hold's exact arguments (f4 V0_s2000 VAE, 4000 steps, 1 thread,
+  one seed), against L_hold. FD of decoded EMA fakes vs held-out reals; fd_dec vs decoded held-out reals; gap and
+  pair spread of the image critic:
+  | step | FD F2 / L_hold (ratio) | fd_dec F2 / L_hold | critic gap F2 / L_hold | pair spread F2 / L_hold |
+  | 1000 | 2700 / 2660 (1.015) | 2166 / 2114 | 2.08 / 1.72 | 0.965 / 1.054 |
+  | 2000 | 1917 / 1829 (1.048) | 1424 / 1334 | 2.39 / 1.47 | 0.802 / 0.849 |
+  | 3000 | 1524 / 1477 (1.032) | 1078 / 1026 | 2.55 / 1.28 | 0.714 / 0.816 |
+  | 3500 | 1386 / 1383 (1.002) | 947 / 959 | 2.68 / 1.20 | 0.646 / 0.795 |
+  | 4000 | 1337 / 1251 (1.069) | 897 / 863 | 2.82 / 1.11 | 0.620 / 0.743 |
+  Rule (fixed before the run): helps if FD <= 0.90x L_hold's at step 4000; hurts if FD >= 1.10x or the image
+  critic shows the failure signature (gap and pair spread climbing while FD stalls); else inconclusive. FD is
+  1.069x, inside both bounds, and the signature is absent (the pair spread falls, and FD keeps falling: 1524, 1386,
+  1337) -> "inconclusive". The prediction ("F2 worse than L_hold: the critic can win on the decoder's signature")
+  points the same way but is not confirmed: the FD ratio at the eight evaluations after step 0 is 0.991, 1.015,
+  0.977, 1.048, 1.048, 1.032, 1.002, 1.069 (FD on the VAE bench moved ~5% between evaluations, E1). What differs
+  clearly is the critic: its gap climbs from 2.08 to 2.82 while L_hold's falls from 1.72 to 1.11. Shown real
+  pixels, it separates them from decoded fakes more and more easily, and the generator cannot close that gap
+  through a frozen decoder.
+  Precision 0.131 vs 0.137; recall 0.0035 vs 0.0220 (small counts: 0.0050 vs 0.0060 at step 3500). So a
+  real-pixel critic alone is not a fix; F1 (the same critic with the decoder fine-tuned) tests whether it becomes
+  one when the decoder can respond.
 
 ## Task 5 dress rehearsal and the wm_adv_cap A/B (bench/t5_rehearsal.py; 2026-12-31)
 - Setup: Task 5's own run() with prepare_data and the feature network monkeypatched: coloured Moving MNIST (2

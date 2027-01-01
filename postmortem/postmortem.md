@@ -290,8 +290,12 @@ noise only: one training run per arm).
    frozen encoder cost nothing measurable is the premise of (g).
    (g) Fine-tuning the decoder in the GAN stage against an image critic that sees real pixels (E3,
    `bench/lgan_bench.py --img_real pixels --dec_ft 1`, with a frozen-decoder arm that isolates the real-pixel
-   critic; Task 3's critics see decoded reals, as they have since its first commit). *Running* on the CPU bench;
-   criteria in CHECKPOINT.md.
+   critic; Task 3's critics see decoded reals, as they have since its first commit). Criteria in CHECKPOINT.md,
+   results in evidence.md. The frozen-decoder arm F2 is *inconclusive* under its rule: FD 1.069x the control's at
+   step 4000 (inside the 0.90x-1.10x band; 0.98x-1.07x over its eight evaluations), while its image critic's
+   gap climbs from 2.08 to 2.82 against the control's fall to 1.11. A critic shown real pixels tells them from
+   decoded fakes ever more easily, and the generator cannot close that gap through a frozen decoder: a
+   real-pixel critic alone is not a fix. The fine-tuned-decoder arm F1 is *running* (CPU bench, ~12:30 UTC).
 
 **Cost** (*measured* FLOPs, `bench/task3_cost.py`): ~90 GFLOPs per sample and step, of which the image critic
 is 52%, the decoder 23% (its two decodes of real latents 9%), the generator 12% and the latent critic 12%. No cheap
