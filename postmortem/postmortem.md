@@ -320,7 +320,9 @@ noise only: one training run per arm).
    a quarter to two fifths) as it reconstructs held-out images better (0.74x). The decoder got better on the
    encoder's latents and worse on generated ones, which are all it decodes at inference. Whether the
    reconstruction anchor alone does this (it trains the decoder only on the encoder's latents) or the
-   adversarial gradient does is what the anchor-only control F3 tests (*running*, CPU bench, ~22:30 UTC).
+   adversarial gradient does is what the anchor-only control F3 tests (*running*, CPU bench, ~22:30 UTC). The
+   user's schedule (anchor alone at first, the adversarial weight rising to 0.2 as the generator trains, the same
+   average as F1's) is F4 (`--dec_adv 0 0.2`; *running*, ~06:30-07:30 UTC on 2 January).
 
 **Cost** (*measured* FLOPs, `bench/task3_cost.py`): ~90 GFLOPs per sample and step, of which the image critic
 is 52%, the decoder 23% (its two decodes of real latents 9%), the generator 12% and the latent critic 12%. No cheap

@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~19:44 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~19:53 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -842,6 +842,28 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   3000 / 3500 comes with the snapshots (decswap_snap.py now also decodes F3's generator with D_F1); 4000, A1 and
   the fixed-D_F3 comparison: u1_final.py via $S/dec/decswap/chain2.sh after the full swap. Watcher
   $S/e6/wait13.sh (F3's end wakes once, when u1_final.txt is written).
+  F4, THE USER'S SCHEDULE (the user's go ~19:50 UTC, "Start ramp arm"; readings fixed 2027-01-01 ~19:53 UTC, the
+  commit that adds this text, before it starts). F3's exact arguments with --dec_adv 0 0.2 (new option, below):
+  the decoder's adversarial / anchor ratio follows a cosine from 0 at step 0 (the anchor alone, as F3) to 0.2 at
+  step 4000 (0.05 at step 1333, 0.1 at 2000, 0.15 at 2667); its average over the run is 0.1, F1's constant, so only
+  the timing differs. Readings at step 4000 (or the last common evaluation >= 2000, said so):
+  (a) F4 vs F1 (timing at equal average weight): the schedule helps if FD(F4) <= 0.90x FD(F1) and fd_rec(F4) <=
+  1.10x fd_rec(F1); hurts if FD(F4) >= 1.10x FD(F1) or fd_rec(F4) >= 1.10x fd_rec(F1); else no measurable
+  difference. (b) F4 vs F2 (same real-pixel critic, frozen decoder): scheduled fine-tuning helps if FD(F4) <=
+  0.90x FD(F2), hurts if >= 1.10x, else no measurable difference. (c) fd_rec(F4) <= 1.10x fd_vae (209.1).
+  (d) Decoder swap after F4 ends (as S1 / S2): D_F4 on L_hold's and F2's step-4000 latents (the same draws):
+  degraded if >= 1.05x D0's FD for both, improved if <= 0.95x for both, else no clear change; reconstructions
+  fd_rec(D_F4) / fd_rec(D0): improved if <= 0.90, degraded if >= 1.10. Beside: S1 of D_F4 against D_F1's and
+  D_F3's; F4's own generator with D0 and D_F4; F4's logged FD ratio to F1 / F2 / F3 by step.
+  The user's theory predicts (a) helps and (b) at least not hurts. My predictions: (a) no measurable difference
+  (the adversarial part is small beside the anchor at these weights; A1's prediction); (b) hurts (F1 ended at
+  1.16x F2's; F3 was at 1.09x at step 2500); (c) pass; (d) degraded, reconstructions improved. One run per arm:
+  run-to-run spread is not measured on this bench, which is why the bands are +-10%.
+  Code: lgan_bench.py --dec_adv takes one value (a constant, as before) or two (a cosine from the first to the
+  second; dec_adv_at(), build_parser()); tests/test_lgan_bench.py; the committed and the new code give bit-for-bit
+  the same final.pt and log on F1's and F3's arguments over 3 steps ($S/f4/eq/, eq.log; F4 starts only if both
+  compare equal). Launcher $S/dec/f4.sh (after the check; 1 thread; ~10 h -> ~06:30-07:30 UTC 2027-01-02);
+  afterwards $S/dec/f4chain.sh runs f4_read.py and decswap_f4.py.
  (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
   gives readable results from "Run all"). Done ~17:33 UTC, not yet run on a GPU:
   - ARMS = TW, ES, HA ('--loss haar', the CPU run's options); MS stays optional. READINGS FOR HA, fixed ~17:18 UTC

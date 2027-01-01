@@ -11,7 +11,9 @@ images as reals instead of decoded posterior samples; --dec_ft 1 fine-tunes the 
 frozen, so the latent space does not move): its adversarial gradient from the generator's samples is scaled at
 the last layer to --dec_adv x a reconstruction anchor's (L1 + LPIPS on posterior samples of training images; the
 VQGAN adaptive weight of the VAE recipe), and each evaluation adds the tuned decoder's own reconstruction FD and
-PSNR on held-out images (fd_rec, psnr_rec; the frozen decoder's FD is fd_vae).
+PSNR on held-out images (fd_rec, psnr_rec; the frozen decoder's FD is fd_vae). --dec_adv with two values follows a
+cosine from the first (step 0) to the second (last step): --dec_adv 0 0.2 trains the decoder on the anchor alone at
+first and raises its adversarial part as the generator trains (the user's schedule; average 0.1 over the run).
 """
 
 from __future__ import annotations
@@ -40,7 +42,17 @@ from cocogoat.train.adversarial import AdversarialTrainer, CriticSlot, make_adam
 from cocogoat.train.utils import EMA, cosine_interp, ema_beta, log_cosine_interp, set_optimizer_hparams  # noqa: E402
 
 
-def main():
+def dec_adv_at(values, progress):
+    """The decoder's adversarial / anchor ratio at ``progress`` (0 at the first step, 1 at the last): one value is a
+    constant; two values [start, end] follow a cosine from start to end."""
+    if len(values) == 1:
+        return values[0]
+    if len(values) == 2:
+        return cosine_interp(values[0], values[1], progress)
+    raise ValueError(f"--dec_adv takes one or two values, got {len(values)}")
+
+
+def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default="/tmp/claude-0/s/371080440901/scratchpad/data/anime64.npy")
     ap.add_argument("--vae", required=True)
@@ -73,10 +85,16 @@ def main():
                     help="the image critic's reals: decoded posterior samples (Task 3) or the training images")
     ap.add_argument("--dec_ft", type=int, default=0, help="1: fine-tune the decoder in this stage (encoder frozen)")
     ap.add_argument("--dec_lr", type=float, default=2e-5, help="decoder AdamW(0.5, 0.9) lr (the VAE recipe's last)")
-    ap.add_argument("--dec_adv", type=float, default=0.1,
-                    help="decoder: adversarial / anchor gradient-norm ratio at its last layer (VAE recipe: 0.1)")
+    ap.add_argument("--dec_adv", type=float, nargs="+", default=[0.1],
+                    help="decoder: adversarial / anchor gradient-norm ratio at its last layer (VAE recipe: 0.1); "
+                         "two values: a cosine from the first (step 0) to the second (last step)")
     ap.add_argument("--dec_lpips", type=float, default=1.0, help="LPIPS weight in the anchor (VAE recipe: 1.0)")
-    args = ap.parse_args()
+    return ap
+
+
+def main():
+    args = build_parser().parse_args()
+    dec_adv_at(args.dec_adv, 0.0)  # refuses more than two values
 
     torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
@@ -280,7 +298,8 @@ def main():
             x_rec = vae.decode_normalized(z_r)
             rec = (x_rec - x_r).abs().mean() + args.dec_lpips * lp(x_rec, x_r)
             g_rec_last = torch.autograd.grad(rec, last, retain_graph=True)[0]
-            w_dec = args.dec_adv * float((g_rec_last.norm() / (g_adv_last.norm() + 1e-4)).clamp(0.0, 1e4))
+            ratio = float((g_rec_last.norm() / (g_adv_last.norm() + 1e-4)).clamp(0.0, 1e4))
+            w_dec = dec_adv_at(args.dec_adv, progress) * ratio
             for p_ in vae.decoder.parameters():
                 if p_.grad is not None:
                     p_.grad.mul_(w_dec)
@@ -288,6 +307,8 @@ def main():
             torch.nn.utils.clip_grad_norm_(vae.decoder.parameters(), 1.0)
             opt_dec.step()
             dec_st = {"dec_rec": float(rec), "dec_w": w_dec}
+            if len(args.dec_adv) == 2:
+                dec_st["dec_adv"] = dec_adv_at(args.dec_adv, progress)
         opt_G.step()
         G_ema.update(G, ema_beta(args.batch, cosine_interp(*args.ema_kimg, progress), (step + 1) * args.batch))
         st = to_floats({**ds, **gs})
