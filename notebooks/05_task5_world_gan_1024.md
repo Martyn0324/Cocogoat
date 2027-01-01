@@ -88,6 +88,7 @@ twice the contexts: if memory runs out, add `"batch": 16`.
 Option (January 2027): `OVERRIDE = '{"wm_lr_mult": 5.0}'` trains the world model at 5x the stage's learning rate
 (both ends of its cosine); the image generator and the critics keep theirs. On the post-mortem's CPU bench (no
 critics, MSE anchor) the world model fitted 16 clips only at 5x; at 5x it memorised 360 training clips, and with
-1440 it did not and its held-out error fell by a third (post-mortem, Task 5 root cause 10). Untested with the
-critics: an A/B against `'{}'`, in a second folder. It logs `wm_lr` beside `lr`. Set it when a run starts: a run
+1440 it did not and its held-out error fell by a third; at the default rate the same 1440 clips left its held-out
+error about 1.6x as high (post-mortem, Task 5 root cause 10, D1). Untested with the critics: an A/B against `'{}'`,
+in a second folder. It logs `wm_lr` beside `lr`. Set it when a run starts: a run
 resumed with another value starts the world-GAN stage afresh (its checkpoint is archived).

@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~21:15 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~23:25 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -131,7 +131,8 @@ evaluation whenever --stop_at was left at 0 (since 3f7575c; the four runs since,
 --stop_at). Evidence.md's F1 passage ("not checked bit for bit") corrected. Full suite 21:24 UTC: 112 passed in 429 s (the two
 bench test files rerun after a comment-only rewording: 7 passed). Resumed now with the fix: F3 at its step-3000 training step (20:58), F4 at step
 0 (20:58; its resume.pt was from the step-0 evaluation); D1 (t5_mse_only.py, already exact) from its step-1000
-checkpoint (20:49; rows 1100-1200 are recomputed, the json is rewritten from the checkpoint's rows).
+checkpoint (20:49; rows 1100-1200 are recomputed, the json is rewritten from the checkpoint's rows). D1 finished
+23:02 UTC, its post hoc 23:04 (result under "E6 D1"); e6e.sh is done (rerunning it changes nothing).
 Relaunch after another restart (each script is idempotent and resumes): `for f in $S/dec/f3.sh $S/dec/f4.sh
 $S/dec/decswap/snap_r.sh $S/dec/decswap/chain_r.sh $S/dec/decswap/chain2.sh $S/dec/f4chain.sh $S/e6/e6e.sh; do
 setsid nohup $f >> ${f%.sh}_r.out 2>&1 < /dev/null & done`, then the watcher $S/e6/wait16.sh as a background task.
@@ -662,6 +663,28 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   stays in the code (opt-in, default 1.0) and the A/B is not suggested (Task 5 has about twice D4's frames: 950 clips
   of 72 frames). Prediction: helps at both (at the default rate the bench under-fits rather than memorises: TW's
   training / held-out ratio 0.80; more clips should help it less than they helped LR5).
+  D1 RESULT (ended 23:02 UTC after one resume from its step-1000 checkpoint, exact in this bench; post hoc 23:04;
+  $S/e6/D1.json, post_D1.json): held-out single-sample latent MSE at step 6000, D4 against D1: t1 0.114 against
+  0.181 (0.63x), t4 0.313 against 0.499 (0.63x); every logged value finite -> THE 5x RATE HELPS (L1: <= 0.90x at
+  both; D1 >= 0.127 and >= 0.348). Prediction: helps at both (right). t8 0.529 against 0.688 (0.77x). Beside, as
+  fixed: D1 against TW (the default rate on 360 clips) t1 / t4 / t8 0.181 / 0.499 / 0.688 against 0.195 / 0.557 /
+  0.716 (0.93 / 0.90 / 0.96x: at the default rate 4x the clips moved the held-out error 4-10%, at 5x the rate
+  19-34%, D4 against LR5); training / held-out at t4 0.92 (TW 0.80, D4 0.94); training MSE at t4 0.457 (D4 0.293):
+  at the default rate it fits its own training clips worse, so it under-fits rather than memorises. Against D4:
+  brightness 0.45 / 0.06 / 0.03 of the real frames at t1 / t4 / t8 (D4 0.63 / 0.27 / 0.16, TW 0.41 / 0.06 /
+  0.03); stroke F1 0.54 / 0.02 / 0.00 (D4 0.79 / 0.32 / 0.16; copying the last frame 0.62 / 0.19 / 0.10); ink
+  0.38 / 0.01 / 0.00 of the real frames' (D4 0.61 / 0.22 / 0.10); latent energy 0.78 / 0.51 / 0.35 (D4 0.87 /
+  0.72 / 0.63); energy score D4 0.81 / 0.80 / 0.88x D1's (D1 0.96 / 0.95 / 0.99x TW's). Held-out t4 lowest at the
+  last step (0.499 at 6000; 0.547 at 3500, 0.519 at 5000: still falling slowly; D4 0.304 at 5600); averages over
+  steps 3500-6000 0.188 / 0.525 (D4 0.120 / 0.327). Post hoc (a second draw): t1 / t4 / t8 0.1791 / 0.4967 /
+  0.6865 (D4 0.1145 / 0.3107 / 0.526: 0.64 / 0.63 / 0.77x); brightness 0.46 / 0.06 / 0.02, stroke F1 0.54 / 0.05 /
+  0.00. The rollouts (e6/D1_rollout_06000.png against D4_rollout_06000.png), looked at, not a reading: D1's
+  predicted frames are blank from about the fifth frame in clips 1, 2 and 4, D4's keep faint strokes longer; clip
+  3's yellow blob is gone by about frame 8 in D1 and stays to the last frame in D4. Consequence as fixed: the
+  Colab A/B of wm_lr_mult = 5.0 against 1.0 stays suggested (postmortem.md, evidence.md, notebook 05's guide and
+  cell 5 say so). What it means (not a reading): at the default rate the bench is limited by optimisation, not by
+  its data; untested: the rate with the critics, at Task 5's frame count, and at 5x longer schedules, where the
+  default rate might catch up.
   GPU A/B (user ~07:50: "I think ES was doing better than TW there... we'd need to do it in Colab, at least using
   a Tesla T4 GPU"; asked for a notebook, supersedes the E6 question): notebooks/06_world_model_loss_ab.ipynb (+
   .md). TW and ES at 6000 steps (the CPU schedule) and 30000 (5x longer), same bench with --device cuda, same VAE
@@ -948,6 +971,10 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   (0.820x D0's), PSNR 23.28 dB; S1 ratios (D_F3 / D0) L_hold 1.157, F2 1.117 (1.143 / 1.105 at 2500); F3's own
   generator 1526.6 with D0, 1.111x with D_F3. U1 at 3000: F3's generator with D0 1526.6, with D_F1 1748.6: +222.0
   (1.145x; +213.6 at 2500).
+  SNAPSHOT 3500 (F3 resumed with the fixed resume after the restart; swap ended 22:31 UTC; information only;
+  snap_s3500.txt / .json): D_F3@3500 fd_rec 168.7 (0.807x D0's), PSNR 23.40 dB; S1 ratios L_hold 1.179, F2 1.134;
+  F3's own generator 1377.3 with D0, 1.142x with D_F3. U1 at 3500: F3's generator with D0 1377.3, with D_F1 1603.7:
+  +226.4 (1.164x). The readings (U1, S1-S3) are at step 4000.
  (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
   gives readable results from "Run all"). Done ~17:33 UTC, not yet run on a GPU:
   - ARMS = TW, ES, HA ('--loss haar', the CPU run's options); MS stays optional. READINGS FOR HA, fixed ~17:18 UTC
@@ -1021,7 +1048,7 @@ restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced a
 ## Next steps
 1. When results land, fill the "running" items in postmortem.md: E5b done (MS, MSG, ESG; Task 5 root cause
    10), E5c done (HA, MS4: suggested value "haar"), E6 (O16, O16L5, LR5, HA5, D4 done; D4 ported as
-   wm_lr_mult; D1 running, ~22:50-23:00: its result decides whether the Colab A/B of wm_lr_mult is suggested),
+   wm_lr_mult; D1 done 23:02: the 5x rate helps, so the Colab A/B of wm_lr_mult stays suggested),
    E3 (F2 done, inconclusive; F1 done 11:38: hurts; F3 running, ~00:00 UTC 2 January after the restart, then
    the full swap and U1/A1; F4 running, ~07:00-09:00 UTC 2 January; Task 3 root cause 2 (g)). GPU A/B: the user
    runs notebook 06; read its report against the readings fixed above (C1-C5). (Done: pan proxy, L_hold vs L_def, L_lat,

@@ -1160,5 +1160,31 @@ printed the multiplied schedule (checked 11:20 UTC).
     memorising and its held-out error falls by a third at t4 and t8. Its decoded frames are dimmer than LR5's beyond
     t1: a better mean prediction of futures it still cannot tell apart, which MSE averages (E5's loss question is
     separate). D4 does not separate the rate from the data: the default rate was not run on 1440 clips (D1,
-    CHECKPOINT.md, running). Consequence as fixed: an opt-in world-model lr multiplier in Task 5 (`wm_lr_mult`,
-    default 1.0 = the current schedule; tested), suggested for a Colab A/B, untested with the critics.
+    below). Consequence as fixed: an opt-in world-model lr multiplier in Task 5 (`wm_lr_mult`, default 1.0 = the
+    current schedule; tested), suggested for a Colab A/B, untested with the critics.
+- D1 (D4's options without `--lr_mult 5`: the default rate, cosine 2e-4 -> 5e-5, on the same 1440 training clips,
+  held-out clips and conditioning vectors; readings fixed ~20:25 UTC before it started, CHECKPOINT.md "E6 D1";
+  resumed once from its step-1000 checkpoint after the container restart at ~20:46 UTC, exactly, as this bench
+  resumes; ended 23:02 UTC, post hoc 23:04). Reading L1, D4 against D1 at step 6000: held-out single-sample latent
+  MSE t1 0.114 against 0.181 (0.63x), t4 0.313 against 0.499 (0.63x), all logged values finite -> the 5x rate
+  helps (<= 0.90x at both). Predicted: helps at both (right). At t8 0.529 against 0.688 (0.77x).
+  - Reported beside, as fixed: D1 against TW (the default rate on 360 clips): t1 / t4 / t8 0.181 / 0.499 / 0.688
+    against 0.195 / 0.557 / 0.716 (0.93 / 0.90 / 0.96x). At the default rate 4x the clips lowered the held-out
+    error by 4-10%; at 5x the rate by 19-34% (D4 against LR5). Training / held-out MSE at t4 0.92 (TW 0.80, D4
+    0.94), with a training MSE at t4 of 0.457 against D4's 0.293: at the default rate the model fits even its
+    training clips worse. Brightness 0.45 / 0.06 / 0.03 of the real frames at t1 / t4 / t8 (D4 0.63 / 0.27 / 0.16,
+    TW 0.41 / 0.06 / 0.03); stroke F1 0.54 / 0.02 / 0.00 (D4 0.79 / 0.32 / 0.16; copying the last frame 0.62 /
+    0.19 / 0.10); drawing 0.38 / 0.01 / 0.00 of the real frames' ink (D4 0.61 / 0.22 / 0.10); latent energy 0.78 /
+    0.51 / 0.35 (D4 0.87 / 0.72 / 0.63); D4's energy score 0.81 / 0.80 / 0.88x D1's. Held-out t4 was lowest at the
+    last step (0.499; 0.547 at step 3500, 0.519 at 5000: still falling slowly); averaged over steps 3500-6000
+    0.188 / 0.525 (D4 0.120 / 0.327). Post hoc (a second draw): t1 / t4 / t8 0.1791 / 0.4967 / 0.6865 (D4 0.1145 /
+    0.3107 / 0.526: 0.64 / 0.63 / 0.77x).
+  - The rollouts (e6/D1_rollout_06000.png against e6/D4_rollout_06000.png), looked at, not a reading: D1's
+    predicted frames are blank from about the fifth frame in clips 1, 2 and 4, where D4's keep faint strokes
+    longer; clip 3's yellow blob is gone by about frame 8 in D1 and stays to the last frame in D4.
+  - What it means (not a reading): with 1440 clips the default rate stays close to its 360-clip result and far
+    from the 5x rate, so at the default rate the bench is limited by optimisation (it under-fits), not by its data;
+    the memorisation that the extra clips cured appeared only at 5x (LR5). Consequence as fixed: the Colab A/B of
+    `wm_lr_mult` 5.0 against 1.0 stays suggested. Untested: the rate with Task 5's critics, at Task 5's frame
+    count (about twice D4's), and at longer schedules (notebook 06 runs 5x longer), where the default rate might
+    catch up.

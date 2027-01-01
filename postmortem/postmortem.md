@@ -79,9 +79,10 @@ The raw numbers behind it are in `evidence.md`, and the CPU benches that produce
    Second option, the world model's learning rate: `OVERRIDE = '{"wm_lr_mult": 5.0}'` trains it at 5x the stage's
    rate (the image generator and the critics keep theirs). On the CPU bench (no critics) the world model fitted 16
    clips only at 5x, memorised 360 clips at 5x, and with 1440 clips at 5x it did not, its held-out error a third
-   lower (Task 5 root cause 10; whether the default rate does as well on 1440 clips is being tested, D1). Untested
-   with the critics: run it as an arm in the same way, against `'{}'`. Set it when the stage starts: a run resumed
-   with another value starts its world-GAN stage afresh (the checkpoint is archived).
+   lower; the default rate on the same 1440 clips did not do as well (its held-out error about 1.6x the 5x
+   rate's: Task 5 root cause 10, D1). Untested with the critics: run it as an arm in the same way, against
+   `'{}'`. Set it when the stage starts: a run resumed with another value starts its world-GAN stage afresh (the
+   checkpoint is archived).
    For steps 2 and 3: a VAE stage that you already started in the new folder with the old code no longer fits the
    new decoder, nor the crop-size critic. It is archived (`vae/ckpt/incompatible_*.pt`) and the stage
    starts over; it no longer crashes. To continue it with the old settings instead, pass this override:
@@ -326,9 +327,9 @@ noise only: one training run per arm).
    a quarter to two fifths) as it reconstructs held-out images better (0.74x). The decoder got better on the
    encoder's latents and worse on generated ones, which are all it decodes at inference. Whether the
    reconstruction anchor alone does this (it trains the decoder only on the encoder's latents) or the
-   adversarial gradient does is what the anchor-only control F3 tests (*running*, CPU bench, ~22:30 UTC). The
+   adversarial gradient does is what the anchor-only control F3 tests (*running*, CPU bench, ~23:50 UTC). The
    user's schedule (anchor alone at first, the adversarial weight rising to 0.2 as the generator trains, the same
-   average as F1's) is F4 (`--dec_adv 0 0.2`; *running*, ~06:30-07:30 UTC on 2 January).
+   average as F1's) is F4 (`--dec_adv 0 0.2`; *running*, ~07:30-08:30 UTC on 2 January).
 
 **Cost** (*measured* FLOPs, `bench/task3_cost.py`): ~90 GFLOPs per sample and step, of which the image critic
 is 52%, the decoder 23% (its two decodes of real latents 9%), the generator 12% and the latent critic 12%. No cheap
@@ -583,9 +584,14 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
      clips at the same rate (D4: 1440 training clips, the same held-out clips) it stops memorising (training /
      held-out error at t+4 0.94) and its held-out error falls by a third (0.81x / 0.68x / 0.66x LR5's at t+1 / t+4 /
      t+8), though its decoded frames are dimmer beyond t+1 (MSE averages the futures it cannot yet tell apart).
-     Ported as an opt-in option for a Colab A/B, `wm_lr_mult` (default 1.0 = the current schedule; tested); whether
-     the 5x rate, and not only the data, explains D4 is tested on the CPU (D1: the default rate on the same 1440
-     clips, *running*). Haar CRPS at the same 5x rate (HA5, information only, as fixed since
+     Ported as an opt-in option for a Colab A/B, `wm_lr_mult` (default 1.0 = the current schedule; tested). The
+     default rate on the same 1440 clips (D1, rule fixed before the run) does not do as well: D4's held-out error
+     is 0.63x D1's at t+1 and at t+4 (the rule asked for <= 0.90x at both: the 5x rate helps), and D1 stays close
+     to the default rate on 360 clips (0.93x / 0.90x / 0.96x at t+1 / t+4 / t+8) while fitting even its training
+     clips worse than D4 (training error at t+4 0.46 against 0.29): at the default rate the bench under-fits, an
+     optimisation limit, and the data mattered once the rate was high enough to memorise. So the Colab A/B of
+     `wm_lr_mult` 5.0 against 1.0 stays suggested; untested with the critics and at longer schedules, where the
+     default rate might catch up. Haar CRPS at the same 5x rate (HA5, information only, as fixed since
      the MSE run did not pass): its strokes land better than at the default rate (stroke F1 at t+4 0.34 against
      0.28 in the run, 0.37 against 0.23 post hoc), its mean error falls about 20% (0.81x at t+4, just short of
      the rule's 0.8x), it keeps the brightness (0.86-1.02 of the real frames) and, unlike the MSE model at the

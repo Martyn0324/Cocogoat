@@ -330,7 +330,8 @@ EVAL_HORIZON, VIDEO_FRAMES = 8, 24
 # out, add "batch": 16.
 # '{"wm_lr_mult": 5.0}' trains the world model at 5x the stage's learning rate (image generator and critics
 # keep theirs). On the CPU bench (no critics) it fitted 16 clips only at 5x, and at 5x it generalised with 1440
-# training clips (it memorised 360); untested with the critics: an A/B against '{}' in a second RUN_DIR.
+# training clips (it memorised 360; the default rate on 1440 clips: ~1.6x the held-out error); untested with the
+# critics: an A/B against '{}' in a second RUN_DIR.
 # Set it when a run starts (another value on a resumed run starts the world-GAN stage afresh).
 OVERRIDE = '{}'""",
             """# 6) Data, VAE, world-GAN, SR, evaluation + videos (resumes automatically after a disconnect)
