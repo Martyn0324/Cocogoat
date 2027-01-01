@@ -380,6 +380,16 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   Bench check: with default options the new bench reproduces det_c (40 clips, 100 steps, --ens 4 --train_eval 4)
   on every logged value; smoke runs of --loss mscrps --noise_share frame, --loss energy --noise_share frame and
   --init_ckpt of a --save file ran.
+  User (~02:00) asked whether LeCun has used the energy score. Answered ~02:15 (evidence.md, corrected sources
+  paragraph and "Why the whole-vector score misses structure"): no LeCun paper found; his group's JEPA world models
+  (EB-JEPA, LeWorldModel) are deterministic, squared L2 + SIGReg; the energy score was used with JEPAs by
+  ProSMIN (2023), Energy T-JEPA (unpublished) and Branch-JEPA (2026). Candidate new idea: the energy score is a
+  mean CRPS over random 1-D projections, which are nearly Gaussian in high dimension (Diaconis & Freedman), so
+  score chosen directions instead (local averages and differences: Haar CRPS). Toys: Haar 0.74-0.80 blob cosine
+  vs multi-scale 0.65-0.79 and energy score 0.65-0.73 (2 samples); with 8 samples (seed 0) 0.81-0.83 for all.
+  Planned E5c (not implemented yet; readings to be fixed before any E5c run): Haar CRPS on the latent frames
+  (cocogoat.losses, tested; bench --loss haar) and 4 samples per context instead of 2 (bench --samples), as slots
+  free after E5b (~08:30 on).
 
 ## Decoder experiments (user back ~19:20 UTC; decoder = main image-quality bottleneck, user ~19:45)
 User's side conversation ("VAE crop explanation") asked: (1) what Task 3's critics see as real and whether they
