@@ -586,6 +586,50 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   clips is not what limits it at this lr: no port; root cause 10 stays open, with this result recorded.
   Prediction: t4 improves (the minimum at 3100 and the rise after it are the memorisation signature); t1
   uncertain (LR5's t1 stayed flat from ~3000, lowest 0.1395 at 5400), so G1 as a whole is uncertain.
+  D4 RESULT (ended 19:51 UTC, post hoc 19:53; $S/e6/D4.json, post_D4.json): held-out single-sample latent MSE at step
+  6000 t1 0.114 (0.81x LR5's 0.142), t4 0.313 (0.68x LR5's 0.458); every logged value finite -> MORE CLIPS HELP (G1:
+  <= 0.128 and <= 0.412). Prediction: t4 improves (right); t1 uncertain (it passed too). Beside, as fixed: training /
+  held-out MSE at t4 0.94 (LR5 0.39, TW 0.80): no memorisation; t8 0.529 (0.66x LR5's 0.798, 0.74x TW's 0.716);
+  held-out t4 lowest at step 5600 (0.304; LR5 0.429 at 3100), still falling; averages over steps 3500-6000 0.120 /
+  0.327 (LR5 0.144 / 0.452); brightness 0.63 / 0.27 / 0.16 of the real frames at t1 / t4 / t8 (LR5 0.67 / 0.46 / 0.38,
+  TW 0.41 / 0.06 / 0.03): dimmer than LR5 beyond t1; stroke F1 0.79 / 0.32 / 0.16 (LR5 0.76 / 0.38 / 0.19, copying the
+  last frame 0.62 / 0.19 / 0.10), ink 0.61 / 0.22 / 0.10 of the real frames' (LR5 0.65 / 0.42 / 0.34); latent energy
+  0.87 / 0.72 / 0.63 (LR5 0.88 / 0.78 / 0.72); energy score 0.89 / 0.82 / 0.82x LR5's at t1 / t4 / t8, 0.78 / 0.76 /
+  0.87x TW's. Post hoc (a second draw): t1 / t4 / t8 0.1145 / 0.3107 / 0.526 (LR5 0.1419 / 0.4587 / 0.796), brightness
+  0.64 / 0.28 / 0.16, stroke F1 0.79 / 0.33 / 0.15 (LR5 0.76 / 0.37 / 0.19). The t4 frames (e6/D4_rollout_06000.png
+  against LR5_rollout_06000.png), looked at, not a reading: both faint; LR5 keeps a green stroke in clip 1 to t8, D4
+  does not; D4 keeps clip 3's yellow digit longer, as a blob in its place. What it means (not a reading): at 5x the
+  lr, 4x the clips remove the memorisation and cut the held-out error by a third at t4 and t8; the mean prediction is
+  better and its decoded frames dimmer (MSE averages what it cannot tell apart; E5's loss question stands apart). D4
+  does not separate the lr from the data at 1440 clips: the default lr was not run on them (D1 below).
+  PORT DONE (the commit that adds this text): Task5Config.wm_lr_mult (default 1.0: opt_G stays one group, as before;
+  otherwise G_wm's parameters in a second Adam group at wm_lr_mult x the stage's lr at every step, logged wm_lr; G_img
+  and the critics keep the stage's lr; a value <= 0 is refused). Test
+  test_task5_world_model_lr_multiplier_scales_only_the_world_models_updates (default: one group, no wm_lr; x3: two
+  groups with the lr ratio 3, logged wm_lr = 3 x lr, from the same start G_img's first update unchanged and G_wm's 3x
+  the default's). Also fixed: load_compatible (cocogoat/tasks/common.py, every task's resume) loaded the models before
+  finding that an optimizer's groups had changed, so the fresh start it announced kept the checkpoint's weights beside
+  new optimizers; _fits now makes the optimizer's two load checks (group count, parameters per group) before anything
+  loads (test_a_checkpoint_whose_optimizer_groups_differ_is_archived_before_any_model_loads). Notebook 05: the option
+  in cell 5's comments and in its guide; postmortem.md (Task 5 root cause 10, the Colab advice).
+  FULL SUITE (ended 20:10 UTC, OMP_NUM_THREADS=1, beside F3 and F4): 108 passed in 283 s (warnings only: the
+  known ones); test_core's notebook check passed again after notebook 05 was regenerated.
+  E6 D1, readings fixed 2027-01-01 ~20:25 UTC (the commit that adds this text), before it starts. Seen by then: D4's
+  result (above). Why: D4 changed only the clip count (both at 5x the lr), so it does not show whether the 5x rate
+  still matters with 1440 clips, which decides whether a Colab A/B of wm_lr_mult is worth GPU time. Run: D4's exact
+  options without --lr_mult 5 (the default rate, cosine 2e-4 -> 5e-5: TW's options with --train_clips 1440
+  --emb_ref_train 360; the same training clips, held-out clips and conditioning vectors as D4), 6000 steps, then a
+  post-hoc draw. Launcher $S/e6/e6e.sh; outputs $S/e6/D1.json / .txt / .pt, post_D1.json. ~2.6-3 h.
+    Reading at step 6000 (the runs' own evaluations), D4 against D1: L1 (the rate with 1440 clips): held-out
+    single-sample latent MSE at t1 and t4: the 5x rate helps if D4's <= 0.90x D1's at both (D1 >= 0.127 and >= 0.348);
+    hurts if D4's >= 1.10x D1's at t1 or t4; otherwise no clear difference. Reported beside (no thresholds): D1
+    against TW (the default rate on 360 clips): t1 / t4 / t8 and training / held-out at t4; brightness, stroke F1 and
+    energy score of D1 against D4; the held-out t4 minimum and its step; the post-hoc draws.
+  Consequences: helps -> the Colab A/B of wm_lr_mult = 5.0 against 1.0 stays suggested (the rate, beside the data,
+  explains D4). No clear difference or hurts -> with enough clips the default rate learns as well here: the option
+  stays in the code (opt-in, default 1.0) and the A/B is not suggested (Task 5 has about twice D4's frames: 950 clips
+  of 72 frames). Prediction: helps at both (at the default rate the bench under-fits rather than memorises: TW's
+  training / held-out ratio 0.80; more clips should help it less than they helped LR5).
   GPU A/B (user ~07:50: "I think ES was doing better than TW there... we'd need to do it in Colab, at least using
   a Tesla T4 GPU"; asked for a notebook, supersedes the E6 question): notebooks/06_world_model_loss_ab.ipynb (+
   .md). TW and ES at 6000 steps (the CPU schedule) and 30000 (5x longer), same bench with --device cuda, same VAE
@@ -864,6 +908,14 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   the same final.pt and log on F1's and F3's arguments over 3 steps ($S/f4/eq/, eq.log; F4 starts only if both
   compare equal). Launcher $S/dec/f4.sh (after the check; 1 thread; ~10 h -> ~06:30-07:30 UTC 2027-01-02);
   afterwards $S/dec/f4chain.sh runs f4_read.py and decswap_f4.py.
+  F4 STARTED 20:04 UTC: both equivalence compares equal ($S/f4/eq/eq.log: "final.pt 194 tensors, all equal; logs
+  (except elapsed) equal (2 rows)" for F1's and for F3's arguments). Ends ~06:30-07:30 UTC 2027-01-02; then
+  $S/dec/f4chain.sh (running, waits) writes $S/dec/decswap/f4_read.txt and decswap_f4.txt. Watcher $S/e6/wait14.sh
+  (wait13 + F4's start, failed end, non-finite values, launcher or chain gone, outputs written).
+  SNAPSHOT 3000 (ended 20:04 UTC; information only; $S/dec/decswap/snap_s3000.txt / .json): D_F3@3000 fd_rec 171.4
+  (0.820x D0's), PSNR 23.28 dB; S1 ratios (D_F3 / D0) L_hold 1.157, F2 1.117 (1.143 / 1.105 at 2500); F3's own
+  generator 1526.6 with D0, 1.111x with D_F3. U1 at 3000: F3's generator with D0 1526.6, with D_F1 1748.6: +222.0
+  (1.145x; +213.6 at 2500).
  (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
   gives readable results from "Run all"). Done ~17:33 UTC, not yet run on a GPU:
   - ARMS = TW, ES, HA ('--loss haar', the CPU run's options); MS stays optional. READINGS FOR HA, fixed ~17:18 UTC
@@ -933,9 +985,10 @@ restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced a
 
 ## Next steps
 1. When results land, fill the "running" items in postmortem.md: E5b done (MS, MSG, ESG; Task 5 root cause
-   10), E5c done (HA, MS4: suggested value "haar"), E6 (O16 done: partial; LR5 ~16:45-17:00 and O16L5
-   ~14:15: readings fixed in "E6 READINGS" and "E6 FOLLOW-UP O16L5"), E3 (F2 done,
-   inconclusive; F1 done 11:38: hurts; F3 running, ~22:00-22:30; Task 3 root cause 2 (g)). GPU A/B: the user
+   10), E5c done (HA, MS4: suggested value "haar"), E6 (O16, O16L5, LR5, HA5, D4 done; D4 ported as
+   wm_lr_mult; D1 running, ~23:00-23:30: its result decides whether the Colab A/B of wm_lr_mult is suggested),
+   E3 (F2 done, inconclusive; F1 done 11:38: hurts; F3 running, ~22:30, then the full swap and U1/A1; F4
+   running, ~06:30-07:30 UTC 2 January; Task 3 root cause 2 (g)). GPU A/B: the user
    runs notebook 06; read its report against the readings fixed above (C1-C5). (Done: pan proxy, L_hold vs L_def, L_lat,
    V_crop32, seams A/B, Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res, E1, E2, the cap A/B, E4,
    E5: fails, evidence.md "E5".)

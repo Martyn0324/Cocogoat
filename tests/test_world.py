@@ -728,6 +728,38 @@ def test_an_incompatible_checkpoint_is_archived_without_loading_any_of_it(tmp_pa
     assert all(torch.equal(v, old.state_dict()[k]) for k, v in same.state_dict().items())
 
 
+def test_a_checkpoint_whose_optimizer_groups_differ_is_archived_before_any_model_loads(tmp_path):
+    """An optimizer whose parameter groups changed since the checkpoint (Task 5's wm_lr_mult splits opt_G in two)
+    cannot take the saved state. load_compatible finds that before loading anything: the fresh start it announces
+    must not keep the checkpoint's weights beside new optimizers. The same grouping still loads."""
+    from types import SimpleNamespace
+
+    from cocogoat.tasks.common import load_compatible
+
+    torch.manual_seed(0)
+    a, b = torch.nn.Linear(3, 3), torch.nn.Linear(3, 2)
+    saved = {"a": a.state_dict(), "b": b.state_dict(),
+             "opt": torch.optim.Adam(list(a.parameters()) + list(b.parameters()), lr=1e-3).state_dict()}
+    torch.manual_seed(1)
+    a2, b2 = torch.nn.Linear(3, 3), torch.nn.Linear(3, 2)
+    before = {k: v.clone() for k, v in a2.state_dict().items()}
+    (tmp_path / "ckpt").mkdir()
+    torch.save(saved, tmp_path / "ckpt" / "latest.pt")
+    rd = SimpleNamespace(path=tmp_path, print=lambda *x: None)
+    two_groups = torch.optim.Adam([{"params": a2.parameters()}, {"params": b2.parameters()}], lr=1e-3)
+    assert not load_compatible(rd, {"a": a2, "b": b2, "opt": two_groups}, saved)
+    assert list((tmp_path / "ckpt").glob("incompatible_*.pt"))
+    assert all(torch.equal(v, before[k]) for k, v in a2.state_dict().items()), "a model was loaded"
+    resized = torch.optim.Adam([{"params": [a2.weight]}, {"params": [a2.bias, *b2.parameters()]}], lr=1e-3)
+    saved2 = {**saved, "opt": torch.optim.Adam([{"params": [a.weight, a.bias]}, {"params": list(b.parameters())}],
+                                               lr=1e-3).state_dict()}
+    assert not load_compatible(rd, {"a": a2, "b": b2, "opt": resized}, saved2)  # same count, other sizes
+    assert all(torch.equal(v, before[k]) for k, v in a2.state_dict().items()), "a model was loaded"
+    one_group = torch.optim.Adam(list(a2.parameters()) + list(b2.parameters()), lr=1e-3)
+    assert load_compatible(rd, {"a": a2, "b": b2, "opt": one_group}, saved)
+    assert torch.equal(a2.weight, a.weight) and torch.equal(b2.bias, b.bias)
+
+
 @pytest.mark.parametrize("change", ["decoder", "crop"])
 def test_vae_stage_starts_over_when_its_checkpoint_has_another_architecture(tmp_path, change):
     """A VAE stage interrupted under the old settings, resumed after the post-mortem's changes (resize decoder;
@@ -1444,6 +1476,69 @@ def test_task5_score_anchor_each_kind_calls_its_scoring_rule():
         assert torch.isfinite(t5.score_anchor(kind, s32, t32))
         zero = t5.score_anchor(kind, s[:, :, :0], t[:, :0])
         assert zero.shape == () and zero.item() == 0.0
+
+
+def test_task5_world_model_lr_multiplier_scales_only_the_world_models_updates(tmp_path, monkeypatch):
+    """wm_lr_mult (postmortem E6, D4: on the CPU bench the world model learned the motion only at 5x the stage's
+    lr, and generalised at that rate with 4x the training clips). The default keeps opt_G's single group, as
+    before (a resumed run finds the optimizer it saved), and logs no wm_lr. With wm_lr_mult = 3 the world model's
+    parameters get their own group at 3x the stage's lr at every step (logged wm_lr); the image generator keeps the
+    stage's lr. From the same start, the first update (Adam with beta1 = 0: lr x g / (|g| + eps), the same
+    gradients in both runs) leaves the image generator's change as it is and triples the world model's."""
+    import dataclasses
+    import json
+
+    import pytest
+
+    import cocogoat.tasks.task5_world_gan as t5
+    from cocogoat.models.latent_gan import LatentGenerator
+    from cocogoat.models.vae import VAE
+
+    torch.manual_seed(0)
+    cfg0 = t5.smoke_config(t5.Task5Config())
+    assert cfg0.wm_lr_mult == 1.0
+    vae_path = tmp_path / "vae.pt"
+    torch.save({"vae": VAE(cfg0.vae_stage.vae).state_dict(), "vae_config": dataclasses.asdict(cfg0.vae_stage.vae)},
+               vae_path)
+    rng = np.random.default_rng(0)
+    low = rng.integers(0, 256, (6 * 12, 64, 64, 3), dtype=np.uint8)
+    seg = np.repeat(np.arange(6), 12)
+    emb = rng.normal(size=(6, 768)).astype(np.float32)
+    clip, params = torch.nn.utils.clip_grad_norm_, []
+
+    def recording_clip(ps, *a, **k):  # opt_G's parameters right before each of its steps
+        ps = list(ps)
+        params.append([q.detach().clone() for q in ps])
+        return clip(ps, *a, **k)
+
+    monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", recording_clip)
+
+    def run(name, mult):
+        cfg = t5.smoke_config(t5.Task5Config())
+        cfg.max_steps, cfg.gan_hours, cfg.wm_lr_mult = 2, 100.0, mult  # schedule progress stays ~0
+        params.clear()
+        torch.manual_seed(0)
+        t5.train_worldgan(cfg, vae_path, low, seg, emb, torch.device("cpu"), tmp_path / name)
+        rows = [json.loads(line) for line in open(tmp_path / name / "metrics.jsonl")]
+        opt = torch.load(tmp_path / name / "ckpt" / "latest.pt", weights_only=False)["opt_G"]
+        return [r for r in rows if r.get("kind") == "train"], opt, [b - a for a, b in zip(*params[:2])]
+
+    n_img = len(list(LatentGenerator(cfg0.G_img).parameters()))  # opt_G holds G_img's parameters, then G_wm's
+    rows1, opt1, d1 = run("default", 1.0)
+    assert len(opt1["param_groups"]) == 1 and len(opt1["param_groups"][0]["params"]) == len(d1)
+    assert rows1 and all("wm_lr" not in r for r in rows1)
+    rows3, opt3, d3 = run("x3", 3.0)
+    groups = opt3["param_groups"]
+    assert [len(g["params"]) for g in groups] == [n_img, len(d3) - n_img]
+    assert groups[1]["lr"] == pytest.approx(3.0 * groups[0]["lr"], rel=1e-12)
+    assert len(rows3) == 2 and all(r["wm_lr"] == pytest.approx(3.0 * r["lr"], rel=1e-12) for r in rows3)
+    assert any(d.abs().sum() > 0 for d in d1[n_img:])
+    for a, b in zip(d1[:n_img], d3[:n_img]):  # float32 steps near 1.0 round to ~1e-7: an absolute tolerance
+        assert torch.allclose(b, a, rtol=1e-5, atol=3e-7), "the image generator's update changed"
+    for a, b in zip(d1[n_img:], d3[n_img:]):
+        assert torch.allclose(b, 3.0 * a, rtol=1e-3, atol=3e-7), "the world model's update is not 3x the default's"
+    with pytest.raises(ValueError, match="wm_lr_mult"):
+        run("zero", 0.0)
 
 
 def test_sr_mapped_inputs_replace_degrade_only_when_asked(tmp_path, monkeypatch):

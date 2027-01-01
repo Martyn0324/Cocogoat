@@ -198,7 +198,11 @@ def resume_or_skip(rd, requested_hours: float, force: bool = False) -> bool:
 
 
 def _fits(module, saved: dict) -> bool:
-    """True if a module's state_dict has exactly the saved keys and tensor shapes (optimizers: checked on load)."""
+    """True if a module's state_dict has exactly the saved keys and tensor shapes; for an optimizer, the checks its
+    load_state_dict makes: as many parameter groups, each with as many parameters (other objects: checked on load)."""
+    if isinstance(module, torch.optim.Optimizer):
+        own, theirs = module.param_groups, saved.get("param_groups", [])
+        return len(own) == len(theirs) and all(len(a["params"]) == len(b["params"]) for a, b in zip(own, theirs))
     if not isinstance(module, torch.nn.Module):
         return True
     own = module.state_dict()

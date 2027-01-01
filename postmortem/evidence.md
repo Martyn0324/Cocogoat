@@ -1133,3 +1133,25 @@ printed the multiplied schedule (checked 11:20 UTC).
     short of H1's bar at t4). Unlike the MSE model at the same lr (LR5), it does not memorise its training clips
     (training / held-out 0.84 against 0.39). It still places strokes only about as well as LR5 and far from the
     1-2 px references (stroke F1 0.97 / 0.80 for true frames shifted 1 / 2 px).
+- D4 (LR5's options with 4x the training clips, `--train_clips 1440 --emb_ref_train 360`, so the first 360 training
+  clips, the 40 held-out clips and the conditioning vectors are LR5's bit for bit; readings fixed ~16:52 UTC before
+  it started, CHECKPOINT.md "E6 D4"; ended 19:51 UTC, 2.6 h, post hoc 19:53). Reading: held-out single-sample latent
+  MSE at step 6000 against LR5's (0.142 / 0.458): t1 0.114 (0.81x), t4 0.313 (0.68x), all logged values finite ->
+  more clips help (<= 0.90x at both). At t8 0.529 (0.66x LR5's, 0.74x TW's 0.716).
+  - Reported beside, as fixed: training / held-out MSE at t4 0.94 (LR5 0.39, TW 0.80): it no longer fits its
+    training clips better than new ones. Held-out t4 was lowest at step 5600 (0.304; LR5 0.429 at 3100) and still
+    falling; averaged over steps 3500-6000 0.120 / 0.327 (LR5 0.144 / 0.452). Brightness 0.63 / 0.27 / 0.16 of the
+    real frames at t1 / t4 / t8 (LR5 0.67 / 0.46 / 0.38, TW 0.41 / 0.06 / 0.03); stroke F1 0.79 / 0.32 / 0.16 (LR5
+    0.76 / 0.38 / 0.19, copying the last frame 0.62 / 0.19 / 0.10), drawing 0.61 / 0.22 / 0.10 of the real frames'
+    ink (LR5 0.65 / 0.42 / 0.34); latent energy 0.87 / 0.72 / 0.63 (LR5 0.88 / 0.78 / 0.72); energy score 0.89 /
+    0.82 / 0.82x LR5's at t1 / t4 / t8 (0.78 / 0.76 / 0.87x TW's). Post hoc (a second draw): t1 / t4 / t8 0.1145 /
+    0.3107 / 0.526 (LR5 0.1419 / 0.4587 / 0.796).
+  - The t4 frames (e6/D4_rollout_06000.png against e6/LR5_rollout_06000.png), looked at, not a reading: both faint;
+    LR5 keeps a green stroke in clip 1 to t8, D4 does not; D4 keeps clip 3's yellow digit longer, as a blob in its
+    place.
+  - What it means (not a reading): at 5x the lr the bench's limit was its 360 clips: with 4x as many the model stops
+    memorising and its held-out error falls by a third at t4 and t8. Its decoded frames are dimmer than LR5's beyond
+    t1: a better mean prediction of futures it still cannot tell apart, which MSE averages (E5's loss question is
+    separate). D4 does not separate the rate from the data: the default rate was not run on 1440 clips (D1,
+    CHECKPOINT.md, running). Consequence as fixed: an opt-in world-model lr multiplier in Task 5 (`wm_lr_mult`,
+    default 1.0 = the current schedule; tested), suggested for a Colab A/B, untested with the critics.

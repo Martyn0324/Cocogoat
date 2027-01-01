@@ -186,6 +186,14 @@ class Task5Config:
     # wm_samples x the world model's memory and time in that step). Untested with the critics.
     wm_score: str = "mse"
     wm_samples: int = 2
+    # The world model's parameters train at wm_lr_mult x the stage's lr (both ends of its cosine); the image
+    # generator and the critics keep the stage's lr. 1.0 (the default) keeps opt_G as one group, as before. On the
+    # CPU bench (postmortem/evidence.md, "E6"; MSE anchor, no critics) the world model fitted 16 clips only at 5x;
+    # at 5x it memorised 360 clips, and with 4x the clips (1440) it did not, and its held-out error fell by a third
+    # (0.68x at t+4); the default rate was not run on 1440 clips. Suggested: a Colab A/B of 5.0 against 1.0
+    # (untested with the critics). Set it when a run starts: another value changes opt_G's groups, and a resumed
+    # stage then archives its checkpoint and starts afresh.
+    wm_lr_mult: float = 1.0
     ot_weight: tuple = (0.1, 0.01)
     ctx_noise: float = 0.05
     ema_kimg: tuple = (10.0, 200.0)
@@ -469,6 +477,8 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
         raise ValueError(f"wm_score must be one of {WM_SCORES}, not {cfg.wm_score!r}")
     if cfg.wm_score != "mse" and cfg.wm_samples < 2:
         raise ValueError("a scoring-rule anchor (wm_score) needs wm_samples >= 2 rollouts per context")
+    if not cfg.wm_lr_mult > 0:
+        raise ValueError(f"wm_lr_mult must be positive, not {cfg.wm_lr_mult!r}")
     rd = RunDir(run_dir, config=cfg)
     out_path = run_dir / "world_gan.pt"
     with rd.capture_errors():
@@ -516,7 +526,10 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
         rd.print(f"G_img {count_params(G_img) / 1e6:.1f}M, G_wm {count_params(G_wm) / 1e6:.1f}M, D_lat "
                  f"{count_params(D_lat) / 1e6:.1f}M, D_img {count_params(D_img) / 1e6:.1f}M, D_T "
                  f"{count_params(D_T) / 1e6:.1f}M; latents {lc}x{ls}x{ls}; train clips {train_clips}")
-        opt_G = make_adam(list(G_img.parameters()) + list(G_wm.parameters()), cfg.lr[0], cfg.beta2[0])
+        # wm_lr_mult: the world model's parameters in a second group, whose lr the schedule below multiplies
+        g_params = list(G_img.parameters()) + list(G_wm.parameters()) if cfg.wm_lr_mult == 1.0 else \
+            [{"params": list(G_img.parameters())}, {"params": list(G_wm.parameters())}]
+        opt_G = make_adam(g_params, cfg.lr[0], cfg.beta2[0])
         opts = {k: make_adam(m.parameters(), cfg.lr[0], cfg.beta2[0]) for k, m in
                 (("lat", D_lat), ("img", D_img), ("T", D_T))}
         c_lat = LatentCritic(D_lat, "translation", cfg.aug_p[0])
@@ -732,6 +745,8 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             beta2 = cosine_interp(*cfg.beta2, progress)
             for o in [opt_G, *opts.values()]:
                 set_optimizer_hparams(o, lr=lr, beta2=beta2)
+            if cfg.wm_lr_mult != 1.0:
+                opt_G.param_groups[1]["lr"] = lr * cfg.wm_lr_mult
             slots[0].gamma = log_cosine_interp(*cfg.gamma_lat, progress)
             slots[1].gamma = log_cosine_interp(*cfg.gamma_img, progress)
             slots[2].gamma = log_cosine_interp(*cfg.gamma_T, progress)
@@ -774,6 +789,8 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                          "it_per_s": n_log / max(dt, 1e-9)}
                 if cfg.wm_score != "mse":
                     stats["wm_score"] = float((anchor + anchor_ctx).detach())
+                if cfg.wm_lr_mult != 1.0:
+                    stats["wm_lr"] = opt_G.param_groups[1]["lr"]
                 bad = bad + 1 if not all(math.isfinite(v) for v in stats.values()) else 0
                 if bad >= 3:
                     raise FloatingPointError("world-GAN diverged (non-finite losses); resume from last checkpoint")

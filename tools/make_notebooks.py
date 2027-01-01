@@ -328,6 +328,10 @@ EVAL_HORIZON, VIDEO_FRAMES = 8, 24
 # MSE (on the post-mortem's CPU bench the MSE world model faded and this one did not; "mscrps" did nearly as
 # well; untested with the critics). Its generator step runs the world model on 2x the contexts: if memory runs
 # out, add "batch": 16.
+# '{"wm_lr_mult": 5.0}' trains the world model at 5x the stage's learning rate (image generator and critics
+# keep theirs). On the CPU bench (no critics) it fitted 16 clips only at 5x, and at 5x it generalised with 1440
+# training clips (it memorised 360); untested with the critics: an A/B against '{}' in a second RUN_DIR.
+# Set it when a run starts (another value on a resumed run starts the world-GAN stage afresh).
 OVERRIDE = '{}'""",
             """# 6) Data, VAE, world-GAN, SR, evaluation + videos (resumes automatically after a disconnect)
 !python -m cocogoat.tasks.task5_world_gan --max_clips {MAX_CLIPS} --vae_hours {VAE_HOURS} --gan_hours {GAN_HOURS} --sr_hours {SR_HOURS} --run_dir {RUN_DIR} --eval_horizon {EVAL_HORIZON} --video_frames {VIDEO_FRAMES} --override '{OVERRIDE}'""",
