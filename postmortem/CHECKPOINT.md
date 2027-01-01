@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~09:45 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~09:40 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -456,7 +456,7 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   18000 steps at a third of the pace: step-limited?). MSE costs ~1.3 s per step on 1 thread: ~1.1 h, ~2.2 h,
   ~6.5 h. LR5 needs a new bench option (--lr_mult) and a check that the default path is unchanged. Asked the user
   (~07:45) whether E6 goes ahead of E5c.
-  E6 READINGS, fixed 2027-01-01 ~09:45 UTC before any E6 run (L3 dropped: notebook 06's 30000-step GPU arm tests
+  E6 READINGS, fixed 2027-01-01 ~09:38 UTC (commit 6b1f156) before any E6 run (L3 dropped: notebook 06's 30000-step GPU arm tests
   steps; MSE loss and TW's options otherwise; read at each run's final evaluation):
     O16 (--train_clips 16 --train_eval 16 --steps 3000 --pace 3.333e-4: lr and beta2 schedules over its 3000
     steps): single-sample MSE on its 16 training clips at t1 and t4. Fits if <= 0.10 at both (true frames
