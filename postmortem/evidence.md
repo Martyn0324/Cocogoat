@@ -1057,3 +1057,21 @@ printed the multiplied schedule (checked 11:20 UTC).
   - Held-out (not a reading): 0.555 / 1.922 / 2.823 at t1 / t4 / t8 at step 3000, worse than copying the last
     frame (0.365 / 1.253 / 1.594) at every horizon from step 1000 on (at step 500 only at t8); brightness 0.20 /
     0.07 / 0.07. It memorises 16 clips faster than O16 did, as expected.
+- LR5 (TW's options with `--lr_mult 5`: lr 1e-3 -> 2.5e-4 over 6000 steps at TW's pace, all 360 training clips;
+  readings fixed ~09:38 UTC before any E6 run; ended 14:47 UTC, 2.3 h). Reading: held-out single-sample latent
+  MSE at step 6000 against TW's at 6000 (0.195 / 0.557): t1 0.142 (0.73x), t4 0.458 (0.822x) -> no clear effect
+  (lr-limited needed <= 0.8x at both: t4 misses by 0.012; too high needed a non-finite value or >= 1.1x at t1 or
+  t4: neither). At t8 0.798, 1.11x TW's 0.716.
+  - Reported beside, as fixed: training / held-out MSE at t4 0.39 (TW 0.80): it fits its training clips (t1 / t4
+    0.093 / 0.178) far better than it predicts new ones. Brightness 0.67 / 0.46 / 0.38 of the real frames at t1
+    / t4 / t8 (TW 0.41 / 0.06 / 0.03). Stroke F1 0.76 / 0.38 / 0.19 (copying the last frame 0.62 / 0.19 / 0.10;
+    HA 0.52 / 0.28 / 0.11 in its run's evaluation), drawing 0.65 / 0.42 / 0.34 of the real frames' ink.
+  - Held-out t4 was lowest at step 3100 (0.429, 0.77x TW's final) and rose while the training fit improved
+    (0.445 at 4500, 0.458 at 6000); t1 stayed flat from ~3000 (lowest 0.1395 at 5400). Averaged over steps
+    3500-6000: 0.144 / 0.452 against TW's 0.200 / 0.570 over the same steps (0.72x / 0.79x).
+  - Energy score 0.88-0.92x TW's at t1-t4, 0.96-1.06x at t5-t8; latent energy 0.88 / 0.78 / 0.72 (TW 0.77 /
+    0.51 / 0.37).
+  - What it means (not a reading): at 5x the lr the model learns more of the motion (t1 error, strokes in place
+    at t4, less fading), but on 360 clips it soon fits them better than it generalises, and at t8 it is worse
+    than TW. At this lr the bench's full-data limit is generalisation from 360 clips. Consequence as fixed (E6
+    HA5's readings): LR5 not lr-limited -> no world-model lr option for Task 5; HA5 reported as information.

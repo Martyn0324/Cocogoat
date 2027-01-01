@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~14:09 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~14:49 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -539,6 +539,11 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   with the critics); LR5 lr-limited and H1 no clear effect -> the multiplier only for the MSE anchor; LR5 not
   lr-limited -> no port (HA5 reported as information); H1 too high -> not with "haar".
   Prediction: H1 helps (LR5's held-out MSE at step 4000 is 0.73x / 0.77x TW's at the same step); H2 uncertain.
+  LR5 RESULT (ended 14:47 UTC): held-out single-sample MSE at 6000 t1 0.142 (0.73x TW's), t4 0.458 (0.822x) ->
+  NO CLEAR EFFECT (lr-limited needed <= 0.8x at both); t8 1.11x. Beside: train / held-out t4 0.39 (TW 0.80),
+  brightness 0.67 / 0.46 / 0.38, stroke F1 t4 0.38 (copy 0.19), held-out t4 lowest at 3100 (0.429) then rising.
+  Consequence as fixed in E6 HA5: no world-model lr port; HA5 (running, ends ~17:30-18:00) is information only.
+  Recorded: evidence.md "E6", postmortem.md (root cause 10 E6 bullet, summary table).
   GPU A/B (user ~07:50: "I think ES was doing better than TW there... we'd need to do it in Colab, at least using
   a Tesla T4 GPU"; asked for a notebook, supersedes the E6 question): notebooks/06_world_model_loss_ab.ipynb (+
   .md). TW and ES at 6000 steps (the CPU schedule) and 30000 (5x longer), same bench with --device cuda, same VAE
