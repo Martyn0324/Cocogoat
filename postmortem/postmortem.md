@@ -865,10 +865,10 @@ as unconfirmed: the benches only measure on it, and none of it is in the reposit
 used.
 
 Resumes: four container restarts and one out-of-memory kill interrupted bench runs. Until 2027-01-01 the
-latent-GAN, VAE and pixel-GAN benches resumed one step late: one update fewer per resume, and each later
-step drew the previous step's random numbers. Fixed (ae3704b, 93957d2); tests now compare a resumed run with
-the uninterrupted one bit for bit. The runs resumed before the fix (F1, F2, L_def, L_hold, L_lat, V_resize, C0-C2) each lost one or two of their
-thousands of updates (evidence.md, under E3). I keep their verdicts, since that is far below what the readings
-measure. The same tests found that `gan_bench.py` could not build its generator after the Task 1 port (every
-run of it predates the port) and that `vae_bench.py` stopped after step 0 without `--stop_at` (every run since
-passed one); both are fixed.
+latent-GAN, VAE and pixel-GAN benches resumed one step late: one update fewer per resume, and each later step drew
+the previous step's random numbers. Fixed (ae3704b, 93957d2); tests now compare a resumed run with the
+uninterrupted one bit for bit. The runs resumed before the fix (F1, F2, L_def, L_hold, L_lat, V_resize, C0-C2)
+each lost one or two of their thousands of updates (evidence.md, under E3). I keep their verdicts, since that is
+far below what the readings measure. The same tests found that `gan_bench.py` could not build its generator after
+the Task 1 port (every run of it predates the port) and that `vae_bench.py` stopped after step 0 without
+`--stop_at` (every run since passed one); both are fixed.
