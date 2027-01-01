@@ -534,10 +534,22 @@ Its VAE (256 px): PSNR 25.7, LPIPS 0.187, rFID 51.2, and visible horizontal seam
      floor (cosine 2e-4 -> 5e-5 over the 6000 steps). The energy-score model learned nearly the same mean, so the
      loss decides only how the model shows what it has not learned: MSE averages it (this VAE decodes the
      average as fading), the energy score samples it (calibrated noise, decoded as dots).
-   - *Under test* (E5b and E5c, same bench, criteria fixed before the runs): multi-scale CRPS
-     (`multiscale_crps`), one noise vector per frame shared by all tokens, Haar CRPS (`haar_crps`) and 4
-     samples per context. Other suspect, *not tested*: the motion is small for the latent grid (2-4 px per
-     frame, a quarter to half of an 8 px latent cell).
+   - *Candidate fix, passes its rules on the CPU bench: multi-scale CRPS* (E5b's MS, criteria fixed before the
+     run, R2 amended before any E5b result; evidence.md, "E5b"). The same two-sample rollout, scored by the CRPS
+     of every latent value at four scales (the 8x8 latent grid average-pooled by 1, 2, 4 and 8), keeps the
+     decoded brightness (1.18 / 0.96 / 0.72 of the real frames at t+1 / t+4 / t+8; MSE's 0.41 / 0.06 / 0.03)
+     and the latents' energy (1.01 / 1.05 / 1.00). It beats MSE's distributional forecast at every horizon
+     (energy score 0.77-0.81x MSE's) and keeps MSE's mean (its 4-sample average, corrected for ensemble size,
+     is 1.13x / 1.06x MSE's prediction at t+1 / t+4). At t+4 it draws strokes, not dots, in 3 of 4 clips (my
+     visual count; one clip shows a whole digit, in the wrong place). What it does not do is learn the motion
+     better: a stroke F1 measured afterwards (not one of the fixed readings) shows that it draws as much ink as
+     the real frames, yet at t+4 lands on the real strokes no more often than the energy score's fainter strokes
+     or than repeating the last context frame (0.21 / 0.21 / 0.19). It shows what the model has not learned as
+     plausible strokes, where MSE averages it into fading and the energy score into dots. *Next*: an opt-in
+     option for the world-GAN stage to use this score as its anchor in place of the rollout MSE (in progress).
+   - *Under test* (E5b and E5c, same bench, criteria fixed before the runs): one noise vector per frame shared
+     by all tokens, Haar CRPS (`haar_crps`) and 4 samples per context. Other suspect, *not tested*: the motion
+     is small for the latent grid (2-4 px per frame, a quarter to half of an 8 px latent cell).
    - *On a GPU, for you to run* (`notebooks/06_world_model_loss_ab.ipynb`, readings C1-C5 fixed before any GPU
      run): the same A/B, TW (MSE) against ES (energy score), at the CPU's 6,000 steps and at 30,000, with a
      stroke F1 (are the decoded digits within 1 px of the real ones?) beside the latent scores. It answers which

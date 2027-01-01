@@ -876,3 +876,30 @@ points had to be checked before reading E5. All runs: CPU, 1 thread, seconds to 
   ES keeps five times TW's strokes in place at t4, but neither model places strokes better than repeating the
   last frame (ES ties it at t4 and t8, both are below it at t1): more evidence that the model is under-trained
   here, whichever loss.
+
+## E5b: multi-scale CRPS and shared noise (readings fixed in CHECKPOINT.md 2027-01-01 ~01:55 UTC; R2 amended ~07:40 UTC, before any E5b result)
+
+- MS (`--loss mscrps`: the CRPS of every latent value at four scales, the 8x8 latent grid average-pooled by 1, 2,
+  4 and 8; 2 samples per context, per-token noise; same data, seed, schedule and evaluations as ES and TW; ended
+  ~08:50 UTC, post-hoc evaluation 08:50). Readings at step 6000, TW the reference:
+  - R1 passes: decoded brightness 1.18 / 0.96 / 0.72 of the real frames at t1 / t4 / t8 (rule >= 0.7 at all
+    three; TW 0.41 / 0.06 / 0.03, ES 0.71 / 0.48 / 0.35). R1b passes: latent energy 1.01 / 1.05 / 1.00.
+  - R2 (as amended) passes: the 4-sample mean corrected for ensemble size is 1.13x / 1.06x TW's at t1 / t4
+    (uncorrected, the rule as first fixed: 1.40x / 1.33x).
+  - R3 passes: energy score 0.77-0.81x TW's at every horizon (0.99-1.05x ES's).
+  - R4 3 of 4 clips: my visual count on e5b/MS_rollout_06000.png (row 3 against row 2): clip 1 one curved
+    stroke, clip 3 a stroke and a blob, clip 4 a bar where the real 4's stem is; clip 2 dots only. Only clip 1's
+    stroke looks like a whole digit, and it is not where the real digit is.
+  - Verdict by the fixed rule: fixes fading (MSE-only setting). R5 post hoc passes (scale energy at t4 1.05 /
+    0.86 / 0.90 / 0.83 at pooling 1 / 2 / 4 / 8), D5 0.191 (ES 0.227, TW 0.673). No memorisation (training /
+    held-out t1 1.07). Its spread is 0.97 / 1.01 / 0.96x its corrected mean's error at t1 / t4 / t8: nearly
+    calibrated, as ES was.
+- The loss factor's D5 reading is already decided: MS / ES = 0.84x, neither below 0.75x nor above 1.33x, and the
+  rule needs both pairs (MS/ES and MSG/ESG) on the same side, so "no clear effect" whatever MSG and ESG show.
+- Stroke F1 (post hoc; information, not one of E5b's readings, which were fixed before the metric existed):
+  t1 / t4 / t8 0.52 / 0.21 / 0.12, ink ratio 1.10 / 1.00 / 0.73 (ES 0.50 / 0.21 / 0.09 with ink ratio 0.71 /
+  0.43 / 0.30; copying the last context frame 0.62 / 0.19 / 0.10). At t4 MS draws 2.3 times ES's ink with the
+  same stroke F1, and its samples land on the real strokes, on this measure, no better than the copied last
+  frame. It shows what the model has not learned as plausible strokes (TW averages it into fading, ES into
+  dots), but it has not learned the motion any better: the bench's motion is deterministic (whole-pixel
+  positions), where frames 1 px or 2 px off score 0.97 or 0.80 (bench/shift_ref.py).

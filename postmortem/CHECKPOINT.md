@@ -483,6 +483,18 @@ Done: wm/P2048, P256, P32 post-hoc (posthoc.json; in the report), t4/S_def step 
   checkpoint at 07:49 (resume restores G, EMA, critics, optimisers, decoder and the random state; aug_p and lr are
   schedule-based), so F1's result is unchanged but ~1 h later (step 4000 ~11:40). Rule from now: one extra
   process at a time while the four experiments run.
+  E5b MS RESULT (MS ended ~08:50 UTC, post hoc 08:50; evidence.md "E5b"; $S/e5/readings.py e5b ES=1 MS=3):
+  fixes fading (MSE-only setting) by the fixed rule. R1 1.18 / 0.96 / 0.72; R1b 1.01 / 1.05 / 1.00; R2 amended
+  1.13x / 1.06x (as first fixed 1.40x / 1.33x); R3 0.77-0.81x TW's energy score; R4 3 of 4 (my visual count:
+  clips 1, 3, 4 strokes, clip 2 dots; only clip 1 a whole digit, misplaced); R5 passes, D5 0.191. Loss factor
+  on D5 already "no clear effect" (MS/ES 0.84x). Stroke F1 (information): 0.52 / 0.21 / 0.12, ink ratio 1.10 /
+  1.00 / 0.73: as much ink as the real frames, but at t4 no better placed than ES's or the copy's (0.21 / 0.19).
+  HA (E5c) took MS's slot at 08:50 (with the current bench: device and stroke F1 included).
+  Consequence (E5's rule; E5b's verdicts are "as E5's"): an opt-in two-sample score anchor for Task 5's
+  world-GAN stage (Task5Config.wm_score, default "mse" = the current loss bit for bit), untested with the
+  critics, recommended for a Colab A/B; MS's loss (mscrps) as the recommended value unless MSG/HA/MS4 beat it
+  by their fixed rules. Notebook 06 gets MS as an optional arm (off by default), read against TW with C1-C5
+  unchanged.
 
 ## Decoder experiments (user back ~19:20 UTC; decoder = main image-quality bottleneck, user ~19:45)
 User's side conversation ("VAE crop explanation") asked: (1) what Task 3's critics see as real and whether they
