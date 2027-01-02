@@ -701,6 +701,10 @@ def test_task3_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
     assert best["metrics"]["tag"] == "periodic"
     assert summary["best"]["n_fake"] == 128 and summary["best"]["periodic_fid"] == best["metrics"]["fid"]
     assert (run / "gan" / "G_ema_best.pt").exists() and (run / "gan" / "samples" / "best.png").exists()
+    # by default the GAN stage fine-tunes the decoder against real pixels (the user's decision, 2 January 2027;
+    # tests/test_task3_decoder_ft.py), so the exports carry it and the held-out reconstructions are scored
+    assert summary["decoder_fine_tuned"] and "decoder" in torch.load(run / "gan" / "G_ema_final.pt", weights_only=False)
+    assert np.isfinite(final["rec_fid"]) and np.isfinite(final["rec_psnr"])
 
 
 def test_an_incompatible_checkpoint_is_archived_without_loading_any_of_it(tmp_path):

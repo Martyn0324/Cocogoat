@@ -234,12 +234,13 @@ for ds in ['mmnist', 'shelter']:
 
     "03_task3_latent_gan.ipynb": notebook(
         "Task 3: class-conditional latent GAN (z -> G -> z' -> Decoder -> D)",
-        "Stage A trains a beta-VAE on the Genshin set (1 h) and freezes it. Stage B trains a generator that works "
-        "entirely in latent space (noise with the latent's shape -> displacement z' = z + G(z, class)), decoded by "
-        "the frozen decoder and judged by two critics: an image critic on decoded fakes vs *decoded reals* and a "
-        "latent critic on z' vs posterior samples (keeps z' on the decoder's manifold). Same CLIP pseudo-classes and "
-        "metrics as Task 1, so the two are directly comparable. Budget: ~4 h. Outputs: the settings cell's `RUN_DIR` (default "
-        "`MyDrive/Cocogoat/runs/task3_v2/`).",
+        "Stage A trains a beta-VAE on the Genshin set (1 h); its encoder stays frozen. Stage B trains a generator "
+        "that works entirely in latent space (noise with the latent's shape -> displacement z' = z + G(z, class)), "
+        "decoded by the decoder and judged by two critics: an image critic on decoded fakes vs the real images and a "
+        "latent critic on z' vs posterior samples (keeps z' on the decoder's manifold). The decoder trains with the "
+        "generator, anchored to its reconstructions (decoder fine-tuning, on by default since 2 January 2027). Same "
+        "CLIP pseudo-classes and metrics as Task 1, so the two are directly comparable. Budget: ~4 h. Outputs: the "
+        "settings cell's `RUN_DIR` (default `MyDrive/Cocogoat/runs/task3_v2/`).",
         [
             """# 4) GPU smoke test (tiny models, a few steps, always from scratch)
 !python -m cocogoat.tasks.task3_latent_gan --smoke --dataset genshin --run_dir /content/drive/MyDrive/Cocogoat/runs/task3_smoke --force""",
@@ -252,6 +253,11 @@ VAE_HOURS, GAN_HOURS = 1.0, 3.0
 RUN_DIR = '/content/drive/MyDrive/Cocogoat/runs/task3_v2'
 # The VAE now trains on 32 px crops of the 64 px images (~3x fewer FLOPs per step; evaluated on whole images);
 # OVERRIDE = '{"vae_stage": {"vae_crop": 0}}' trains it on whole images as before.
+# The GAN stage fine-tunes the decoder against an image critic that sees the real images (default since
+# 2 January 2027). Watch rec_fid / rec_psnr in the report: the tuned decoder's reconstructions of the VAE's
+# held-out images, beside rec_fid_start / rec_psnr_start (the VAE's own decoder). Decode with the 'decoder' saved
+# in gan/G_ema_best.pt and gan/G_ema_final.pt. OVERRIDE = '{"img_real": "decoded", "dec_ft": false}' keeps the
+# decoder frozen, as before.
 OVERRIDE = '{}'""",
             """# 6) VAE, then latent GAN (resumes automatically after a disconnect)
 !python -m cocogoat.tasks.task3_latent_gan --dataset genshin --vae_hours {VAE_HOURS} --hours {GAN_HOURS} --run_dir {RUN_DIR} --override '{OVERRIDE}'""",

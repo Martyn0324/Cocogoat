@@ -1,16 +1,16 @@
 # Task 3: latent GAN, `z -> G -> z' -> Decoder -> fake image -> D`
 
-**Goal.** This task builds a class-conditional GAN whose generator works in the latent space of a frozen VAE. The data is the same Genshin set and the same CLIP pseudo-classes as Task 1, so its numbers are directly comparable.
+**Goal.** This task builds a class-conditional GAN whose generator works in the latent space of a VAE (its encoder frozen; since 2 January 2027 its decoder trains with the generator). The data is the same Genshin set and the same CLIP pseudo-classes as Task 1, so its numbers are directly comparable.
 
 **Idea.** Two failure modes are typical of latent GANs, and both are designed out:
-1. **The discriminator wins on VAE blur.** If D compares decoded fakes with *raw* reals, it can always spot the decoder's blur, which G cannot fix. Here the image critic compares `Dec(z')` with *decoded reals* `Dec(E(x))`.
+1. **The discriminator wins on VAE blur.** If D compares decoded fakes with *raw* reals through a frozen decoder, it can always spot the decoder's blur, which G cannot fix (on the post-mortem's bench the critic's gap kept growing). The first design had the image critic compare `Dec(z')` with *decoded reals* `Dec(E(x))`. Since 2 January 2027 the critic sees the real images and the decoder trains too, anchored to its reconstructions, so the blur can be fixed ("Decoder fine-tuning" below).
 2. **G drifts off the latent manifold.** Off-manifold latents decode to look-alike images. A second, latent critic judges `z'` against real posterior latents.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  subgraph Pre["Stage 1 (frozen after training)"]
+  subgraph Pre["Stage 1 (encoder frozen after training)"]
     X[real image] --> ENC[VAE encoder, as in Task 2] --> ZR["z_real 8x8x16 (normalised)"]
   end
   subgraph Gen["Latent generator"]
@@ -20,8 +20,9 @@ flowchart LR
   end
   RES --> DL["latent critic D_lat<br/>z' vs z_real"]
   ZR --> DL
-  RES --> DEC[frozen decoder] --> FI["fake = Dec(z')"]
-  ZR --> DEC2[frozen decoder] --> RI["Dec(z_real)"]
+  RES --> DEC["decoder (fine-tuned)"] --> FI["fake = Dec(z')"]
+  ZR -.->|"anchor: L1 + LPIPS vs the image"| DEC
+  X --> RI["real image (mirrored like its latent)"]
   FI & RI --> DA[DiffAugment] --> DI["image critic D_img<br/>(Task 1 D, projection on c)"]
 ```
 
@@ -29,10 +30,13 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-  DI["D_img: RpGAN + R1/R2 (gamma 2 to 0.2)"] --> LG
-  DL["D_lat: RpGAN + R1/R2 (gamma 1 to 0.1)"] --> LG
+  DI["D_img: RpGAN + R1/R2 (gamma 2, held)"] --> LG
+  DL["D_lat: RpGAN + R1/R2 (gamma 1, held)"] --> LG
   OT["OT penalty lambda * ||z' - z||^2<br/>(lambda 0.1 to 0.01)"] --> LG
   LG["G loss = adv_img + 1.0 * adv_lat + OT"] --> EMA[EMA G]
+  LG -.->|"its image-critic gradient, scaled by w"| DD
+  AN["anchor: L1 + LPIPS on posterior samples<br/>of training images (not the VAE holdout)"] --> DD
+  DD["decoder update (AdamW 2e-5)<br/>w = dec_adv x |grad anchor| / |grad adv| at its last layer"]
 ```
 
 The OT penalty biases G towards the shortest map from noise to data. Its source is Adversarial Flow Models (Lin et al.). The idea is that this makes the adversarial game better posed.
@@ -41,8 +45,12 @@ The OT penalty biases G towards the shortest map from noise to data. Its source 
 
 FID, KID, precision and recall of `Dec(G(z))` are measured against:
 - the real images, which is comparable with Task 1;
-- the decoded reals;
-- the VAE's own rFID, the floor that any latent model inherits.
+- the decoded reals (by the VAE's own decoder);
+- the VAE's own rFID, the floor that any latent model inherits (again its own decoder).
+
+With the fine-tuned decoder, each evaluation also scores its reconstructions of the VAE's held-out images:
+`rec_fid` and `rec_psnr`, beside the VAE's own decoder's `rec_fid_start` and `rec_psnr_start`. The anchor never
+trains on those images, and no checkpoint is chosen on them (the best checkpoint is chosen on FID vs reals).
 
 ## After the post-mortem (December 2026)
 
@@ -58,3 +66,34 @@ statistics use whole images). On a bench VAE with Task 3's latent shape, crops b
 `OVERRIDE = '{"vae_stage": {"vae_crop": 0}}'` turns them off. The best periodic checkpoint is now exported with a
 full 50k evaluation (`gan/G_ema_best.pt`, `gan/samples/best.png`); the final evaluation no longer competes with it
 for "best".
+
+## Decoder fine-tuning (2 January 2027)
+
+**What changed.** The GAN stage now trains the decoder with the generator (`dec_ft`, encoder frozen) against an
+image critic that sees the real images (`img_real = "pixels"`). The decoder's gradient from the generator's
+samples is rescaled at its last layer to `dec_adv` times a reconstruction anchor's (L1 + LPIPS on posterior
+samples of the training images, as in the VAE's own training), and the anchor's gradient is added. `dec_adv` is
+one value (a constant) or two (a cosine from the first at the start to the second at the end). The default is
+the constant 0.1, the VAE's own adversarial weight; a bench arm with a ramp from 0 to 0.2 (F4) decides whether
+that changes.
+
+**Why, and what the bench showed.** The decoder caps image quality: its rFID is the floor of FID vs reals. On
+the post-mortem's CPU bench (`postmortem/postmortem.md`, Task 3 root cause 2 (g)) the fine-tuned decoder
+reconstructed held-out images better (reconstruction FD 209 -> 155, PSNR +1.2 dB), but the generated samples it
+decoded scored worse (FD 1.24x the frozen-decoder control's at 4000 steps). The anchor alone did most of that,
+and the bench did not reach convergence. The user adopted fine-tuning anyway: the decoder is the bottleneck,
+it was improving, and the generator cannot get past it alone. At this task's scale the effect is not measured.
+
+**What to watch.** `rec_fid` / `rec_psnr` against `rec_fid_start` / `rec_psnr_start`: the decoder must not get
+worse at reconstruction. `fid` (vs reals) is the verdict, as before.
+
+**Using the results.** `gan/G_ema_best.pt` and `gan/G_ema_final.pt` hold the decoder their generator trained with
+(key `decoder`): decode with it, not with `vae/vae.pt`'s decoder. A run resumed from a checkpoint keeps that
+decoder.
+
+**Cost.** About 1.2x the FLOPs per step (estimate, `postmortem/bench/task3_cost.py`: ~108 vs ~90 GFLOPs per
+sample): the real images replace two decodes of real latents, and the anchor adds a decoder pass and LPIPS.
+Expect fewer steps in the same `GAN_HOURS`; the GPU's speed is not measured.
+
+**Turning it off.** `OVERRIDE = '{"img_real": "decoded", "dec_ft": false}'` runs the frozen-decoder stage exactly
+as before.

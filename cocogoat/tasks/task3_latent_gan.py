@@ -1,18 +1,19 @@
 """Task 3 - class-conditional latent GAN with the data flow  z -> G -> z' -> Decoder -> fake -> D.
 
-Stage ``vae``: beta-VAE on the Task 1 image dataset (same trainer as Task 2), then frozen.
-Stage ``gan``: latent generator + two critics, all with RpGAN + R1 + R2:
-  * image critic on decoded images: fakes Dec(z') vs *decoded reals* Dec(z_real).  Comparing
-    decoded with decoded means the critic cannot win by spotting VAE reconstruction blur,
-    which the generator could never fix - a likely cause of the old latent-GAN collapses.
+Stage ``vae``: beta-VAE on the Task 1 image dataset (same trainer as Task 2); its encoder stays frozen from here on.
+Stage ``gan``: latent generator + two critics, all with RpGAN + R1 + R2, and by default a fine-tuned decoder
+(the user's decision, 2 January 2027; postmortem, Task 3 root cause 2 (g), E3):
+  * image critic on images: fakes Dec(z') vs the training images themselves (img_real "pixels", mirrored like
+    their latents). The decoder trains with the generator (dec_ft; encoder frozen): its adversarial gradient from
+    the generator's samples is rescaled at its last layer to dec_adv x a reconstruction anchor's (L1 + LPIPS on
+    posterior samples of training images outside the VAE holdout), plus the anchor's own gradient. The decoder the
+    generator trained with is saved in every checkpoint and export ("decoder"): decode with it, not with vae.pt's.
+    With a frozen decoder a real-pixel critic wins on the decoder's blur, which the generator cannot fix (E3, F2);
+    the frozen-decoder design is img_real "decoded", dec_ft False: fakes Dec(z') vs *decoded reals* Dec(z_real),
+    so the critic cannot win on blur (bit-for-bit the stage before 2 January).
   * latent critic on z' vs posterior samples of real images: keeps z' on the decoder's training
     manifold (the old failure mode: off-manifold latents that decode to look-alike images).
   * optional OT penalty lambda * ||z' - z||^2 on the generator.
-Optional decoder fine-tuning (img_real "pixels" + dec_ft; postmortem, Task 3 root cause 2 (g), E3): the image critic
-sees the training images themselves as reals, and the decoder trains (encoder frozen) on its adversarial gradient from
-the generator's samples, rescaled at its last layer to dec_adv x a reconstruction anchor's (L1 + LPIPS on posterior
-samples of training images outside the VAE holdout), plus the anchor's own gradient. The decoder the generator trained
-with is saved in every checkpoint and export ("decoder"); decode with it, not with vae.pt's.
 
 Metrics: FID/KID/precision/recall of Dec(G(z)) against the *real* images (directly comparable with
 Task 1), plus against decoded reals, plus the VAE's rFID (the floor any latent model inherits).
@@ -115,12 +116,14 @@ class Task3Config:
     gamma_lat: tuple = (1.0, 1.0)
     lat_weight: float = 1.0                  # generator weight of the latent critic
     ot_weight: tuple = (0.1, 0.01)           # OT penalty schedule (0 disables)
-    # Decoder fine-tuning (module docstring). img_real: the image critic's reals, "decoded" (Dec of posterior samples)
-    # or "pixels" (the images themselves, mirrored like their latents). dec_ft needs "pixels". dec_adv: the decoder's
-    # adversarial / anchor gradient-norm ratio at its last layer, one value (constant) or two (cosine from the first
-    # at the start to the second at the end of the budget). dec_lr, AdamW betas (0.5, 0.9) and dec_lpips: the VAE's.
-    img_real: str = "decoded"
-    dec_ft: bool = False
+    # Decoder fine-tuning (module docstring; on by default since 2 January 2027, the user's decision). img_real: the
+    # image critic's reals, "pixels" (the images themselves, mirrored like their latents) or "decoded" (Dec of
+    # posterior samples). dec_ft needs "pixels". dec_adv: the decoder's adversarial / anchor gradient-norm ratio at
+    # its last layer, one value (constant) or two (cosine from the first at the start to the second at the end of
+    # the budget). dec_lr, AdamW betas (0.5, 0.9) and dec_lpips: the VAE's. img_real "decoded" with dec_ft False is
+    # the frozen-decoder stage of before.
+    img_real: str = "pixels"
+    dec_ft: bool = True
     dec_adv: tuple = (0.1,)
     dec_lr: float = 2e-5
     dec_lpips: float = 1.0

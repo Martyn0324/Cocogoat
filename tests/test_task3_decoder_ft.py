@@ -69,10 +69,10 @@ def test_decoder_options_are_refused_before_any_stage_runs(tmp_path):
     reals (with decoded reals the critic compares the decoder with itself)."""
     import cocogoat.tasks.task3_latent_gan as t3
 
-    for ok in ({}, {"img_real": "pixels"}, {"img_real": "pixels", "dec_ft": True, "dec_adv": (0.0, 0.2)}):
+    for ok in ({}, {"dec_adv": (0.0, 0.2)}, {"img_real": "pixels", "dec_ft": False},
+               {"img_real": "decoded", "dec_ft": False}):
         t3.check_decoder_options(t3.Task3Config(**ok))
-    for bad in ({"img_real": "real"}, {"dec_ft": True},
-                {"img_real": "pixels", "dec_ft": True, "dec_adv": (0.1, 0.2, 0.3)}):
+    for bad in ({"img_real": "real"}, {"img_real": "decoded", "dec_ft": True}, {"dec_adv": (0.1, 0.2, 0.3)}):
         with pytest.raises(ValueError):
             t3.check_decoder_options(t3.Task3Config(**bad))
         with pytest.raises(ValueError):  # run() checks before it loads any data

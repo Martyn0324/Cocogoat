@@ -1029,8 +1029,13 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   tests/test_task3_decoder_ft.py (6; four mutants caught: generator step decoding its reals, anchor keeping the
   holdout, finalize_best not restoring the decoder, rec metrics with vae.pt's decoder). Default path BIT-FOR-BIT
   unchanged (old vs new module on the same VAE, --hours 1e9 so the schedules stay at their start values; weights,
-  optimizer and RNG states, 8 evaluations, cached stats identical; $S/t3port/same/). Defaults stay OFF until F4;
-  then set the chosen recipe for Colab (notebook 03 cell 5 OVERRIDE via tools/make_notebooks.py, and its guide).
+  optimizer and RNG states, 8 evaluations, cached stats identical; $S/t3port/same/). DEFAULTS ON since ~01:20 UTC
+  (img_real "pixels", dec_ft True, dec_adv (0.1,); the default smoke test in test_world.py now checks it); docs
+  updated: module docstring, notebook 03 intro and cell 5 (tools/make_notebooks.py, regenerated), its guide
+  ("Decoder fine-tuning (2 January 2027)"), postmortem.md (table row 3, run plan item 2, Task 3 expected result,
+  (g)). AFTER F4: apply the SCHEDULE RULE below; if it picks the ramp, set dec_adv (0.0, 0.2) and update the
+  guide's "The default is the constant 0.1" and (g)'s "with the constant weight 0.1".
+  FULL SUITE after the default switch (ended 01:31 UTC, OMP_NUM_THREADS=1, beside F4): 118 passed in 461 s.
   Cost estimate (bench/task3_cost.py, second table added): ~108.5 vs ~90.1 GFLOP per sample and step (1.20x).
   FULL SUITE (ended 01:14 UTC, OMP_NUM_THREADS=1, beside F4): 118 passed in 436 s (warnings only).
   SCHEDULE RULE (fixed 2027-01-02 ~01:20 UTC, before F4's result; F4 at step ~1500 of 4000): from reading (a) only.
