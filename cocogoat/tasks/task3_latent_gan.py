@@ -280,7 +280,8 @@ def train_latent_gan(cfg: Task3Config, vae_path: Path, images: np.ndarray, label
                      num_classes: int, label_source: str, device: torch.device, run_dir: Path,
                      holdout: np.ndarray | None = None) -> dict:
     """holdout: indices of the VAE's held-out images. A fine-tuned decoder never trains to reconstruct them, and its
-    reconstructions of them are scored at each evaluation (rec_fid, rec_psnr; vae.pt's decoder: rec_*_start)."""
+    reconstructions of them are scored at each evaluation (rec_fid, rec_psnr; vae.pt's decoder: rec_*_start). Each
+    evaluation with a fine-tuned decoder also scores the same generated latents decoded by vae.pt's decoder (dec0_*)."""
     check_decoder_options(cfg)
     rd = RunDir(run_dir, config=cfg)
     with rd.capture_errors():
@@ -435,20 +436,37 @@ def train_latent_gan(cfg: Task3Config, vae_path: Path, images: np.ndarray, label
                     "rec_psnr": float(torch.cat(ps).mean())}
 
         @torch.no_grad()
-        def sample_fn(b: int) -> torch.Tensor:
+        def sample_fn(b: int, both: bool = False):
+            """b samples decoded by the decoder in use; with both, also the same latents decoded by vae.pt's."""
             c = sample_labels(prior, b, device)
             with autocast(device, cfg.amp):
                 z_fake, _ = generate(G_ema.model, b, c)
-                return decode(z_fake).float().clamp(-1, 1)
+                x = decode(z_fake).float().clamp(-1, 1)
+                return (x, vae0.decode_normalized(z_fake).float().clamp(-1, 1)) if both else x
+
+        def sample_features(ev: ImageEvaluator, n: int, batch: int = 500):
+            """Features of n samples (in ev.features_of's batches: the same draws) and, while the decoder in use is not
+            vae.pt's, of the same latents decoded by vae.pt's decoder (else None)."""
+            if not tuned:
+                return ev.features_of(sample_fn, n, batch), None
+            f, f0 = [], []
+            for i in range(0, n, batch):
+                x, x0 = sample_fn(min(batch, n - i), both=True)
+                f.append(ev.feature_fn(x).cpu().numpy())
+                f0.append(ev.feature_fn(x0).cpu().numpy())
+            return np.concatenate(f), np.concatenate(f0)
 
         def evaluate(n: int, tag: str, track_best: bool = True) -> dict:
             nonlocal best_fid
             t0 = time.time()
             ev = get_evaluator("real")
-            feats = ev.features_of(sample_fn, n)
+            feats, feats0 = sample_features(ev, n)
             m = ev.score_features(feats)
             m_dec = get_evaluator("decoded").score_features(feats)
             m.update({f"vs_decoded_{k}": v for k, v in m_dec.items() if k in ("fid", "kid_x1000", "precision", "recall")})
+            if feats0 is not None:  # the same generated latents through vae.pt's decoder (the bench's decoder swap)
+                m0 = ev.score_features(feats0)
+                m.update({f"dec0_{k}": m0[k] for k in ("fid", "kid_x1000", "precision", "recall")})
             if "floor" not in evaluator:  # decoded reals vs reals, once (same features every time)
                 evaluator["floor"] = vae_floor_metrics(ev, get_evaluator("decoded"))
             m.update(evaluator["floor"])
@@ -664,8 +682,10 @@ def train_latent_gan(cfg: Task3Config, vae_path: Path, images: np.ndarray, label
              "Best periodic checkpoint (re-evaluated on the final sample count): samples/best.png, "
              "samples/best_per_class.png; weights: G_ema_best.pt"]
             + (["Fine-tuned decoder: G_ema_final.pt and G_ema_best.pt carry the decoder each generator trained with "
-                "('decoder'); decode with it, not vae.pt's. rec_fid / rec_psnr: its reconstructions of the VAE's "
-                "held-out images (rec_*_start: vae.pt's decoder); vs_decoded_* and vae_floor_*: vae.pt's decoder."]
+                "('decoder'); fid and the samples use it. dec0_*: the same generated latents decoded by vae.pt's "
+                "decoder instead (fid / dec0_fid above 1: the tuned decoder renders them worse; FD ratio 1.15-1.20 "
+                "on the post-mortem's CPU bench). rec_fid / rec_psnr: its reconstructions of the VAE's held-out "
+                "images (rec_*_start: vae.pt's decoder); vs_decoded_* and vae_floor_*: vae.pt's decoder."]
                if tuned else [])))
         rd.mark_done(summary)
         rd.print("DONE")

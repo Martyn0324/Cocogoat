@@ -23,9 +23,10 @@ rollouts (self-forcing), so errors it makes during generation are seen and penal
 Decoder fine-tuning (the default since 2 January 2027, the user's decision; Task 3's recipe): the decoder trains
 with the generators against D_img, the encoder stays frozen, and a reconstruction anchor (L1 + LPIPS on posterior
 samples of training frames) keeps it a decoder of the VAE's latents. Evaluations score its reconstructions of
-held-out frames (rec_fid, rec_psnr) beside vae.pt's decoder's (rec_*_start); world_gan.pt carries it ("decoder")
-for the SR stage's VAE round trip and for generation. img_real "decoded" with dec_ft off is the frozen-decoder
-stage as it was (D_img: Dec(real latents) vs Dec(G_img outputs)), bit for bit.
+held-out frames (rec_fid, rec_psnr) beside vae.pt's decoder's (rec_*_start), and the same generated latents decoded
+by vae.pt's decoder (dec0_*); world_gan.pt carries it ("decoder") for the SR stage's VAE round trip and for
+generation. img_real "decoded" with dec_ft off is the frozen-decoder stage as it was (D_img: Dec(real latents) vs
+Dec(G_img outputs)), bit for bit.
 
 Usage (Colab):
     python -m cocogoat.tasks.task5_world_gan
@@ -611,9 +612,9 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             return vae.decode_normalized(z)
 
         @torch.no_grad()
-        def decode_nograd(z):  # evaluation and samples: frames in [-1, 1], fp32
+        def decode_nograd(z, model=None):  # evaluation and samples: frames in [-1, 1], fp32 (model: vae if None)
             with autocast(device, cfg.amp):
-                return vae.decode_normalized(z).float().clamp(-1, 1)
+                return (vae if model is None else model).decode_normalized(z).float().clamp(-1, 1)
 
         def clip_cond(starts_seg: torch.Tensor, perturbed: bool = True):
             c = emb_t[starts_seg]
@@ -764,7 +765,7 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             G_img_e, G_wm_e = E_img.model, E_wm.model
             m = {}
             n = min(cfg.eval_images, 5000)
-            fs = []
+            fs, fs0 = [], []
             for i in range(0, n, 250):
                 b = min(250, n - i)
                 c = F.normalize(emb_t[torch.randint(len(emb_t), (b,), device=device)], dim=-1)
@@ -772,11 +773,17 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                     zi = G_img_e(torch.randn(b, lc, ls, ls, device=device),
                                  torch.randn(b, cfg.G_img.z_global_dim, device=device), c)
                 fs.append(feat(decode_nograd(zi)).cpu().numpy())
+                if tuned:  # the same latents through vae.pt's decoder (dec0_*; the Task 3 bench's decoder swap)
+                    fs0.append(feat(decode_nograd(zi, vae0)).cpu().numpy())
             fs = np.concatenate(fs)
             rf = real_frame_feats()
             mu, s = gaussian_stats(rf)
             m["image_fid_256"] = frechet_distance(mu, s, *gaussian_stats(fs))
             m["image_kid_256_x1000"] = kid(rf, fs, subset_size=min(1000, len(fs)))[0] * 1000
+            if tuned:
+                fs0 = np.concatenate(fs0)
+                m["dec0_image_fid_256"] = frechet_distance(mu, s, *gaussian_stats(fs0))
+                m["dec0_image_kid_256_x1000"] = kid(rf, fs0, subset_size=min(1000, len(fs0)))[0] * 1000
             if holdout is not None:
                 z = encode(holdout)
                 c = clip_cond(holdout_seg, perturbed=False)
@@ -794,6 +801,9 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                 m[f"wm_psnr_t{H}_vs_decoded_gt"] = float(psnr(xp, xg).mean())
                 pf = feat(xp).cpu().numpy()
                 m[f"wm_frame_kid_t{H}_x1000"] = kid(rf, pf, subset_size=min(1000, len(pf)))[0] * 1000
+                if tuned:  # the same predicted latents through vae.pt's decoder
+                    pf0 = feat(decode_nograd(preds[:, -1], vae0)).cpu().numpy()
+                    m[f"dec0_wm_frame_kid_t{H}_x1000"] = kid(rf, pf0, subset_size=min(1000, len(pf0)))[0] * 1000
                 nr = min(4, preds.shape[0])
                 pd = decode_nograd(preds[:nr].flatten(0, 1)).view(nr, H, 3, cfg.low_res, cfg.low_res)
                 rows = []

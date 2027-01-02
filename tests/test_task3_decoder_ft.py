@@ -188,6 +188,30 @@ def test_task3_smoke_run_fine_tunes_the_decoder_against_real_pixels(t3_vae, tmp_
                                                                       "rec_psnr_start"))
     assert len({(r["rec_fid_start"], r["rec_psnr_start"]) for r in evals}) == 1
     assert all(r["rec_psnr"] != r["rec_psnr_start"] for r in evals)  # scored with the tuned decoder
+    # every evaluation also decodes its generated latents with vae.pt's decoder (dec0_*; the bench's decoder swap)
+    assert {r["tag"] for r in evals} == {"periodic", "final", "best"}
+    assert all(np.isfinite(r[f"dec0_{k}"]) for r in evals for k in ("fid", "kid_x1000", "precision", "recall"))
+    assert all(r["dec0_fid"] != r["fid"] for r in evals)  # vae.pt's decoder, not the tuned one
+    assert "dec0_fid" in (gan / "report.md").read_text()
+
+
+def test_task3_dec0_scores_decode_the_same_latents_with_vae_pts_decoder(t3_vae, tmp_path, monkeypatch):
+    """dec0_* score each evaluation's generated latents decoded by vae.pt's decoder. With the decoder's learning rate
+    at 0 the tuned decoder stays vae.pt's, so dec0_* must equal the scores of the decoder in use exactly: the same
+    latents, as many. Without fine-tuning the two decoders are one, and no dec0_* is computed."""
+    keys = ("fid", "kid_x1000", "precision", "recall")
+    ov = {"img_real": "pixels", "dec_ft": True, "dec_lr": 0.0, "eval_n": 32, "final_eval_n": 64}
+    for run, override, extra in ((tmp_path / "t3_lr0", ov, ()),
+                                 (tmp_path / "t3_off", {**ov, "img_real": "decoded", "dec_ft": False},
+                                  ("--max_steps", "2"))):
+        _gan_run(t3_vae, run, monkeypatch, override, *extra)
+        logs = [json.loads(line) for line in (run / "gan" / "metrics.jsonl").read_text().splitlines()]
+        evals = [r for r in logs if r.get("kind") == "eval"]
+        assert {r["tag"] for r in evals} == {"periodic", "final", "best"}
+        if override["dec_ft"]:
+            assert all(r[f"dec0_{k}"] == r[k] for r in evals for k in keys)
+        else:
+            assert not any(k.startswith("dec0_") for r in evals for k in r)
 
 
 def test_task3_resumed_run_keeps_the_fine_tuned_decoder_and_its_optimizer(t3_vae, tmp_path, monkeypatch):

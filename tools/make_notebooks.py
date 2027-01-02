@@ -255,9 +255,10 @@ RUN_DIR = '/content/drive/MyDrive/Cocogoat/runs/task3_v2'
 # OVERRIDE = '{"vae_stage": {"vae_crop": 0}}' trains it on whole images as before.
 # The GAN stage fine-tunes the decoder against an image critic that sees the real images (default since
 # 2 January 2027). Watch rec_fid / rec_psnr in the report: the tuned decoder's reconstructions of the VAE's
-# held-out images, beside rec_fid_start / rec_psnr_start (the VAE's own decoder). Decode with the 'decoder' saved
-# in gan/G_ema_best.pt and gan/G_ema_final.pt. OVERRIDE = '{"img_real": "decoded", "dec_ft": false}' keeps the
-# decoder frozen, as before.
+# held-out images, beside rec_fid_start / rec_psnr_start (the VAE's own decoder). And dec0_fid beside fid: the
+# same generated samples decoded by the VAE's own decoder (fid above dec0_fid: the tuned decoder renders them
+# worse, as on the CPU bench). gan/G_ema_best.pt and gan/G_ema_final.pt carry the tuned decoder ('decoder').
+# OVERRIDE = '{"img_real": "decoded", "dec_ft": false}' keeps the decoder frozen, as before.
 OVERRIDE = '{}'""",
             """# 6) VAE, then latent GAN (resumes automatically after a disconnect)
 !python -m cocogoat.tasks.task3_latent_gan --dataset genshin --vae_hours {VAE_HOURS} --hours {GAN_HOURS} --run_dir {RUN_DIR} --override '{OVERRIDE}'""",
@@ -343,7 +344,8 @@ EVAL_HORIZON, VIDEO_FRAMES = 8, 24
 # Set it when a run starts (another value on a resumed run starts the world-GAN stage afresh).
 # The world-GAN stage fine-tunes the decoder against an image critic that sees the real frames (default since
 # 2 January 2027; the encoder stays frozen). Watch rec_fid / rec_psnr in worldgan/metrics.jsonl: the tuned
-# decoder's reconstructions of held-out frames, beside rec_fid_start / rec_psnr_start (the VAE's own decoder).
+# decoder's reconstructions of held-out frames, beside rec_fid_start / rec_psnr_start (the VAE's own decoder),
+# and dec0_image_fid_256 beside image_fid_256: the same generated frames decoded by the VAE's own decoder.
 # worldgan/world_gan.pt carries the tuned decoder (key 'decoder'); the SR stage and the final evaluation use it.
 # It costs ~1.3x the FLOPs per step (estimate; GPU time not measured).
 # '{"img_real": "decoded", "dec_ft": false}' keeps the decoder frozen, as before.

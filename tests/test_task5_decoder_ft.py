@@ -242,3 +242,27 @@ def test_task5_resumed_world_gan_keeps_the_fine_tuned_decoder_and_its_optimizer(
             st0, st1 = first["opt_dec"]["state"], resaved["opt_dec"]["state"]
             assert st0 and st0.keys() == st1.keys()
             assert all(torch.equal(st0[i]["exp_avg"], st1[i]["exp_avg"]) for i in st0)
+
+
+def test_task5_evaluations_also_decode_the_generated_latents_with_vae_pts_decoder(tmp_path):
+    """With a fine-tuned decoder every world-GAN evaluation also decodes its generated latents (G_img's frames, the
+    world model's last predicted frames) with vae.pt's decoder, scored the same way (dec0_*). With the decoder's
+    learning rate at 0 the two decoders stay one, so the scores must match exactly: the same latents, as many. With
+    fine-tuning they differ (vae.pt's decoder, not the tuned one). Without fine-tuning no dec0_* is computed."""
+    t5, cfg, vae_path, low, seg, emb = _world_inputs(tmp_path)
+    cfg = dataclasses.replace(cfg, eval_horizon=4)  # 5 rollouts in the held-out clip: a finite frame KID
+    H, cpu = cfg.eval_horizon, torch.device("cpu")
+    keys = ("image_fid_256", "image_kid_256_x1000", f"wm_frame_kid_t{H}_x1000")
+    for name, changes in (("lr0", {"img_real": "pixels", "dec_ft": True, "dec_lr": 0.0}),
+                          ("ft", {"img_real": "pixels", "dec_ft": True}),
+                          ("off", {"img_real": "decoded", "dec_ft": False})):
+        t5.train_worldgan(dataclasses.replace(cfg, **changes), vae_path, low, seg, emb, cpu, tmp_path / name)
+        evals = _rows(tmp_path / name, "eval")
+        assert len(evals) == cfg.max_steps + 1  # + the final one
+        assert all(math.isfinite(r[k]) for r in evals for k in keys)
+        if name == "lr0":
+            assert all(r[f"dec0_{k}"] == r[k] for r in evals for k in keys)
+        elif name == "ft":
+            assert all(math.isfinite(r[f"dec0_{k}"]) and r[f"dec0_{k}"] != r[k] for r in evals for k in keys)
+        else:
+            assert not any(k.startswith("dec0_") for r in evals for k in r)

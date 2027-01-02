@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-02 ~07:15 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-02 ~15:35 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -140,7 +140,7 @@ snap_r.sh = snap.sh without 2500/3000 (done); chain_r.sh = chain.sh without part
 (1000 left: ~00:00 UTC 2 January, then f3_read, the full swap and U1/A1), D1 1.25 s/step (~22:50), F4 ~07:00-09:00
 UTC 2 January. F3 ended 23:48 UTC; its chains (f3_read, the full swap, U1/A1) ended 00:05 UTC 2 January: snap_r.sh,
 chain_r.sh and chain2.sh are done. F4 ended 07:00 UTC 2 January and $S/dec/f4chain.sh 07:06 UTC ("F4 RESULT"
-below); no bench of mine is running now.
+below); the dec0_* checks ended 15:32 UTC ("DEC0 METRIC" below); no bench of mine is running now.
 Third restart 2027-01-01 ~02:51 UTC killed every job (details in the E5/E5b block below). For the jobs running
 now, after a restart run `cd $S && setsid nohup ./relaunch2.sh > relaunch2.log 2>&1 < /dev/null &`: it restarts
 $S/dec/orch.sh (F1, F2) and $S/e5r/orch.sh (E5, E5b); every arm resumes from its checkpoint. relaunch.sh (below)
@@ -1079,10 +1079,30 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   Written: evidence.md ("F4", table by step), postmortem.md ((g): F4's result, "14-21%" and "precision down
   22-41%" now that D_F4 is in; table rows 3 and 5; Task 3 expected result), notebook 03's guide (the constant
   stays), notebook 05's guide (14-21%). Docs only (no code, no notebook generator change): no test run needed.
-  NOT MEASURED ON COLAB AS SHIPPED (noted for the user, no change made): Task 3's and Task 5's evaluations score
-  generated samples through the tuned decoder only; the bench's S1 (the same latents through vae.pt's decoder)
-  has no Colab counterpart. A post-hoc decode of G_ema_best.pt's latents with vae.pt's decoder would give it.
- (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
+  DEC0 METRIC (the bench's S1 had no Colab counterpart; I asked "Should I add that metric to Task 3's and Task 5's
+  evaluations before your Colab run?", the user answered "Yes, add it."; done ~15:35 UTC 2 January). While the
+  decoder in use is not vae.pt's (`tuned`), each evaluation decodes the SAME generated latents with vae0 (vae.pt's
+  decoder, frozen) in the same batches and scores them like the tuned decoder's: Task 3 dec0_fid, dec0_kid_x1000,
+  dec0_precision, dec0_recall (sample_features: periodic, final and best evaluations; report note explains them);
+  Task 5 dec0_image_fid_256, dec0_image_kid_256_x1000 (G_img's frames) and dec0_wm_frame_kid_t{H}_x1000 (the world
+  model's last predicted frames). Not in Task 5's 1024 px final_eval (the SR stage trained on the tuned decoder's
+  outputs). No extra draws from the training RNG (kid uses its own seeded generator), so the run is unchanged.
+  Tests: test_task3_decoder_ft.py (smoke test: dec0_* finite and != fid in every evaluation, named in the report;
+  new test: dec_lr 0.0 -> dec0_* EQUAL the tuned scores; frozen decoder -> no dec0_* keys),
+  test_task5_decoder_ft.py (new test, eval_horizon 4 so the frame KID is finite: the same three checks). RED
+  (KeyError dec0_fid / dec0_image_fid_256) then GREEN. Mutants ($S/dec0/mutants.py, mutants_m5.py): 9 of 10
+  caught; the 10th (T5 M5) changed only the guard that collects the features, not the one that logs them (extra
+  compute, no output change: an equivalent mutant); its corrected forms M5b (image scores logged without
+  fine-tuning) and M5c (frame score) were both caught. BIT FOR BIT against dd4fc3b ($S/dec0/same/, both modules
+  loaded from file copies, fine-tuned and frozen arms): 0 differences in Task 3's G_ema_final/best.pt,
+  ckpt/latest.pt, final_metrics.json and 11 metric rows, and in Task 5's world_gan.pt, ckpt/latest.pt and 13
+  metric rows, except the added dec0_* keys (frozen arms: none added). Cost: one more decoder pass and feature
+  pass per evaluated sample (not measured on a GPU). Docs: module docstrings, notebook 03/05 cell comments
+  (regenerated), both guides, postmortem.md ((g), table rows 3 and 5, Task 3 expected result, the Task 5 "Decoder
+  fine-tuning" paragraph). FULL SUITE (ended 15:32 UTC, OMP_NUM_THREADS=1, nothing else running): 126 passed in
+  804 s (warnings only). Also restored the header "- NOTEBOOK 06: HA ARM AND RUN ALL" below, which my edit in
+  39d405d had dropped.
+- NOTEBOOK 06: HA ARM AND RUN ALL (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
   gives readable results from "Run all"). Done ~17:33 UTC, not yet run on a GPU:
   - ARMS = TW, ES, HA ('--loss haar', the CPU run's options); MS stays optional. READINGS FOR HA, fixed ~17:18 UTC
     before any GPU run of HA (docstring of bench/wm_ab_report.py; notebooks/06_world_model_loss_ab.md): HA vs TW:
@@ -1159,7 +1179,8 @@ restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced a
    E3 (F2 done, inconclusive; F1 done 11:38: hurts; F3 done 23:48: (i) no measurable difference, (ii) hurts,
    (iii) pass; full swap: D_F3 degraded too; U1 no clear change, A1 no clear difference; F4 done 07:00 UTC 2
    January: no measurable difference, so the constant 0.1 stays (written everywhere); Task 3 root cause 2 (g);
-   the user adopted decoder fine-tuning ~00:10 UTC, ported to Tasks 3 and 5). GPU A/B: the user
+   the user adopted decoder fine-tuning ~00:10 UTC, ported to Tasks 3 and 5; dec0_* added at the user's go, so
+   the Colab run shows the decoder swap). GPU A/B: the user
    runs notebook 06; read its report against the readings fixed above (C1-C5). (Done: pan proxy, L_hold vs L_def, L_lat,
    V_crop32, seams A/B, Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res, E1, E2, the cap A/B, E4,
    E5: fails, evidence.md "E5".)

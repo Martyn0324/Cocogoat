@@ -49,7 +49,10 @@ Image batches and clip batches are mixed in one run, so the same generator serve
 - Video mode: per-horizon PSNR, SSIM and LPIPS against held-out clips, with the copy-last-frame baseline.
 - mp4 and GIF videos.
 - With the fine-tuned decoder, each world-GAN evaluation also scores its reconstructions of held-out frames
-  (`rec_fid`, `rec_psnr`), beside those of the VAE's own decoder (`rec_fid_start`, `rec_psnr_start`).
+  (`rec_fid`, `rec_psnr`), beside those of the VAE's own decoder (`rec_fid_start`, `rec_psnr_start`), and decodes
+  the same generated latents with the VAE's own decoder: `G_img`'s frames (`dec0_image_fid_256`,
+  `dec0_image_kid_256_x1000`) and the world model's last predicted frames (`dec0_wm_frame_kid_t8_x1000`; t8:
+  `EVAL_HORIZON`).
 
 ## After the post-mortem (December 2026)
 
@@ -112,7 +115,10 @@ single images) the fine-tuned decoder reconstructed held-out images 21-26% bette
 latents 14-21% worse. On Task 5 nothing is measured: not at this scale, not with the world model or the SR stage.
 
 **What to watch.** In `worldgan/metrics.jsonl`: `rec_fid` / `rec_psnr` against `rec_fid_start` /
-`rec_psnr_start` (the decoder must not get worse at reconstruction), and `image_fid_256` as before.
+`rec_psnr_start` (the decoder must not get worse at reconstruction), and `image_fid_256` as before. Beside it,
+`dec0_image_fid_256`: if `image_fid_256` stays above it, the tuned decoder renders `G_img`'s frames worse than the
+VAE's own decoder would (the Task 3 bench's pattern); `dec0_wm_frame_kid_t8_x1000` against
+`wm_frame_kid_t8_x1000` does the same for predicted frames, which the decoder is not tuned on.
 
 **Using the results.** `worldgan/world_gan.pt` holds the tuned decoder (key `decoder`). `WorldGANSystem`
 (generation and the final evaluation) decodes with it, and the SR stage's VAE round trip (`sr_mapped_prob`, the

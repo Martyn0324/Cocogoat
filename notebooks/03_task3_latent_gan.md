@@ -50,7 +50,9 @@ FID, KID, precision and recall of `Dec(G(z))` are measured against:
 
 With the fine-tuned decoder, each evaluation also scores its reconstructions of the VAE's held-out images:
 `rec_fid` and `rec_psnr`, beside the VAE's own decoder's `rec_fid_start` and `rec_psnr_start`. The anchor never
-trains on those images, and no checkpoint is chosen on them (the best checkpoint is chosen on FID vs reals).
+trains on those images, and no checkpoint is chosen on them (the best checkpoint is chosen on FID vs reals). It
+also decodes the same generated latents with the VAE's own decoder and scores them the same way: `dec0_fid`,
+`dec0_kid_x1000`, `dec0_precision`, `dec0_recall`.
 
 ## After the post-mortem (December 2026)
 
@@ -86,14 +88,19 @@ and the bench did not reach convergence. The user adopted fine-tuning anyway: th
 it was improving, and the generator cannot get past it alone. At this task's scale the effect is not measured.
 
 **What to watch.** `rec_fid` / `rec_psnr` against `rec_fid_start` / `rec_psnr_start`: the decoder must not get
-worse at reconstruction. `fid` (vs reals) is the verdict, as before.
+worse at reconstruction. `fid` (vs reals) is the verdict, as before. `dec0_fid` is the bench's decoder swap at
+this scale: if `fid` stays above it, the tuned decoder renders the generator's samples worse than the VAE's own
+decoder would (on the bench: FD 15-20% higher at step 4,000, and the gap did not close from step 2,500 to
+4,000). Whether it closes over a longer run is not known.
 
 **Using the results.** `gan/G_ema_best.pt` and `gan/G_ema_final.pt` hold the decoder their generator trained with
-(key `decoder`): decode with it, not with `vae/vae.pt`'s decoder. A run resumed from a checkpoint keeps that
-decoder.
+(key `decoder`); `fid` and the sample grids come from it. If `dec0_fid` ends below `fid`, the VAE's own decoder
+renders that generator's samples better, by FID against the same real images (the whole dataset, as for the best
+checkpoint). A run resumed from a checkpoint keeps that decoder.
 
 **Cost.** About 1.2x the FLOPs per step (estimate, `postmortem/bench/task3_cost.py`: ~108 vs ~90 GFLOPs per
 sample): the real images replace two decodes of real latents, and the anchor adds a decoder pass and LPIPS.
+Each evaluation decodes its samples twice (`dec0_*`: one more decoder and feature pass per sample).
 Expect fewer steps in the same `GAN_HOURS`; the GPU's speed is not measured.
 
 **Turning it off.** `OVERRIDE = '{"img_real": "decoded", "dec_ft": false}'` runs the frozen-decoder stage exactly
