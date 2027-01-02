@@ -3,7 +3,8 @@
 Each step decodes real latents twice (no gradient), generates and decodes fakes twice (once with gradients through
 the decoder), and runs both critics on reals and fakes. The composition counts a backward pass as 2x its forward, an
 input-gradient-only pass as 1x, and R1/R2 (every reg_every steps) as ~2x per input: an estimate, unlike the
-per-part forward counts (vae_cost.py's counter).
+per-part forward counts (vae_cost.py's counter). The second table is the decoder fine-tuning recipe (img_real
+"pixels", dec_ft; postmortem Task 3 root cause 2 (g)), composed the same way.
 
     PYTHONPATH=. python postmortem/bench/task3_cost.py
 """
@@ -16,6 +17,7 @@ from vae_cost import FlopCount  # noqa: E402
 
 from cocogoat.models.gan2d import Discriminator  # noqa: E402
 from cocogoat.models.latent_gan import LatentGenerator  # noqa: E402
+from cocogoat.losses.perceptual import PerceptualLoss  # noqa: E402
 from cocogoat.models.vae import VAE  # noqa: E402
 from cocogoat.tasks.task3_latent_gan import Task3Config  # noqa: E402
 
@@ -51,3 +53,18 @@ print(f"per sample and step ~{T / 1e9:.1f} GFLOP (estimate: fwd 1x, bwd 2x, inpu
 for k, v in tot.items():
     print(f"  {k:8s} {v / 1e9:6.1f} GFLOP {100 * v / T:5.1f}%")
 print(f"  of which the two no-grad decodes of real latents: {2 * f['decoder'] / 1e9:.1f} GFLOP {100 * 2 * f['decoder'] / T:.1f}%")
+
+# The recipe: real pixels replace both decodes of real latents; the fakes' decode also gets weight gradients (fwd +
+# full bwd); the anchor decodes one batch of posterior samples (fwd + bwd) through LPIPS (fwd on both images, then
+# twice the input gradient through the reconstruction's branch: the last-layer norm, then the backward pass).
+lp = PerceptualLoss("cpu", random_weights=True)  # same architecture and FLOPs as the calibrated network
+with torch.no_grad(), FlopCount() as fc:
+    lp(x, x)
+f["lpips"] = fc.total / B
+ft = {**tot, "decoder": f["decoder"] + 3 * f["decoder"] + 3 * f["decoder"],  # critic-step fakes; fakes fwd+bwd; anchor
+      "LPIPS": f["lpips"] + 2 * f["lpips"] / 2}
+T_ft = sum(ft.values())
+print(f"decoder fine-tuning recipe: per sample and step ~{T_ft / 1e9:.1f} GFLOP ({T_ft / T:.2f}x the frozen decoder's; "
+      f"LPIPS fwd {f['lpips'] / 1e9:.2f} GFLOP on both images)")
+for k, v in ft.items():
+    print(f"  {k:8s} {v / 1e9:6.1f} GFLOP {100 * v / T_ft:5.1f}%")

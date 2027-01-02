@@ -297,9 +297,10 @@ noise only: one training run per arm).
    margin is smaller but holds: at 0.95x the compute, 19.5 vs 19.1 dB, LPIPS 0.197 vs 0.229, FD 228 vs 396 (floor
    123), with mild seams at the 8 px latent cell (1.12/1.08).
    (f) Tested at the user's request on the f8 bench VAE (2026-12-31; criteria fixed before the runs, one seed each;
-   evidence.md "Decoder experiments E1-E3"); none is adopted. *GRN*, the global response normalisation of
-   ConvNeXt V2 blocks (`VAEConfig.grn`, opt-in, tested): no measurable difference over 7000 steps from scratch
-   (FD 0.955x / 1.005x / 1.061x and LPIPS 0.999x / 1.000x / 0.997x at steps 5000 / 6000 / 7000) for +8.8% step
+   evidence.md "Decoder experiments E1-E3"); none of the three is adopted. *GRN*, the global response
+   normalisation of ConvNeXt V2 blocks (`VAEConfig.grn`, opt-in, tested): no measurable difference over
+   7000 steps from scratch (FD 0.955x / 1.005x / 1.061x and LPIPS 0.999x / 1.000x / 0.997x at steps 5000 /
+   6000 / 7000) for +8.8% step
    cost. *A lower KL weight*: not run. The KL term's gradient on the encoder is 2.4% of the reconstruction
    terms', and decoding a posterior sample instead of its mean costs 0.007 dB, so it has little to free. *A
    decoder-only phase* (encoder frozen at 58% of the schedule): it keeps up with full training (FD 0.998x, LPIPS
@@ -316,7 +317,8 @@ noise only: one training run per arm).
    control's at step 4000, up from 1.02x at step 500 and 1.18x-1.24x over the last four evaluations (1.16x the
    frozen-decoder arm's), while its decoder reconstructs held-out images better than the frozen one
    (reconstruction FD 209 -> 155, PSNR +1.2 dB). The decoder was not degraded as a reconstructor, yet the samples
-   it decodes got worse: keeping the reconstructions intact is not enough. Not adopted. The higher FD is not a
+   it decodes got worse: keeping the reconstructions intact is not enough. My rule said not to adopt it; the
+   user adopted it on 2 January (end of this item). The higher FD is not a
    side effect of more diverse samples (checked at the user's request, with a reading fixed first): F1's samples
    are slightly less spread in feature space than the control's (total variance 1.08x the reals' against 1.10x),
    cover fewer real images (recall 0.0035 against 0.016) and pass as real less often (precision 0.087 against
@@ -345,6 +347,17 @@ noise only: one training run per arm).
    reconstructions, and at inference it decodes only generated latents. The user's
    schedule (anchor alone at first, the adversarial weight rising to 0.2 as the generator trains, the same
    average as F1's) is F4 (`--dec_adv 0 0.2`; *running*, ~07:30-08:30 UTC on 2 January).
+   *The user's decision* (2027-01-02 ~00:10 UTC): adopted, against my rule. In the user's words: "The fact
+   that the Decoder is still our bottleneck to image quality, was improving and the generator can't overcome its
+   limits by its own makes me unable to reject using a fine-tuning Decoder during Latent GAN training." Task 3
+   now has the bench's recipe as options (`img_real = "pixels"`, `dec_ft`, `dec_adv`, `dec_lr`, `dec_lpips`;
+   tested, `tests/test_task3_decoder_ft.py`): the image critic sees the training images, the anchor never
+   reconstructs the VAE's held-out images, each evaluation scores the tuned decoder's reconstructions of them
+   (`rec_fid`, `rec_psnr`, beside vae.pt's decoder's `rec_*_start`), and every checkpoint and export carries the
+   decoder its generator trained with. With the options off the stage is bit-for-bit what it was. F4 decides
+   between the constant weight (0.1) and the ramp. Cost (estimate, `bench/task3_cost.py`): ~108 GFLOPs per
+   sample and step against ~90 (1.20x): the real pixels save the two decodes of real latents, and the anchor adds
+   one decoder forward and backward pass and LPIPS.
 
 **Cost** (*measured* FLOPs, `bench/task3_cost.py`): ~90 GFLOPs per sample and step, of which the image critic
 is 52%, the decoder 23% (its two decodes of real latents 9%), the generator 12% and the latent critic 12%. No cheap

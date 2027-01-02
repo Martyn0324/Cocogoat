@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-01 ~23:25 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-02 ~01:10 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -1011,6 +1011,30 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   much degradation is acceptable) is the user's: every tuned decoder here decodes generated latents 14-20% worse
   (precision down a quarter to two fifths) for 21-26% better reconstructions; the S1 5% bar I proposed ~19:05 UTC
   (unanswered) would reject both.
+  USER'S DECISION (2027-01-02 ~00:10 UTC): OVERRIDE, decoder fine-tuning IS ADOPTED for Task 3 ("The fact that the
+  Decoder is still our bottleneck to image quality, was improving and the generator can't overcome its limits by
+  its own makes me unable to reject using a fine-tuning Decoder during Latent GAN training."). F4 decides the
+  schedule: constant 0.1 (F1) or the ramp 0 -> 0.2. NO NEW TESTS/BENCHES beyond the ones planned (F4, f4_read,
+  the F4 decoder swap): "those tests planned shall be the last ones". Then the user runs everything on Colab again.
+  Notebook 06's GPU A/B has not finished; the user will report it.
+  PORT (done ~01:10 UTC): Task3Config.img_real ("decoded" default | "pixels"), dec_ft (False), dec_adv ((0.1,);
+  one value = constant, two = cosine start -> end over the budget), dec_lr 2e-5, dec_lpips 1.0; AdamW betas
+  (0.5, 0.9) on vae.decoder; anchor L1 + LPIPS on posterior samples of images OUTSIDE the VAE holdout (run()
+  passes `hold` to train_latent_gan); balance_decoder_gradients = the bench's/VQGAN weight; clip 1.0. Each
+  evaluation adds rec_fid / rec_psnr (tuned decoder on the VAE holdout, posterior means) and rec_*_start
+  (vae.pt's decoder, once); vs_decoded_* and vae_floor_* stay vae.pt's decoder's (a deep copy, vae0). Checkpoint
+  and exports (ckpt/latest.pt, ckpt/best_G_ema.pt, G_ema_best.pt, G_ema_final.pt) carry "decoder" (+ "opt_dec" in
+  latest.pt); a run resumed with dec_ft off keeps the decoder its generator trained with (frozen). check_decoder_
+  options refuses dec_ft without "pixels" and bad dec_adv at the start of run(). Tests:
+  tests/test_task3_decoder_ft.py (6; four mutants caught: generator step decoding its reals, anchor keeping the
+  holdout, finalize_best not restoring the decoder, rec metrics with vae.pt's decoder). Default path BIT-FOR-BIT
+  unchanged (old vs new module on the same VAE, --hours 1e9 so the schedules stay at their start values; weights,
+  optimizer and RNG states, 8 evaluations, cached stats identical; $S/t3port/same/). Defaults stay OFF until F4;
+  then set the chosen recipe for Colab (notebook 03 cell 5 OVERRIDE via tools/make_notebooks.py, and its guide).
+  Cost estimate (bench/task3_cost.py, second table added): ~108.5 vs ~90.1 GFLOP per sample and step (1.20x).
+  FULL SUITE (ended 01:14 UTC, OMP_NUM_THREADS=1, beside F4): 118 passed in 436 s (warnings only).
+  Open question for the user: Task 5's world-GAN stage has its own decoded-frame critic with a frozen VAE; the
+  port covers Task 3 only (not asked for Task 5).
  (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
   gives readable results from "Run all"). Done ~17:33 UTC, not yet run on a GPU:
   - ARMS = TW, ES, HA ('--loss haar', the CPU run's options); MS stays optional. READINGS FOR HA, fixed ~17:18 UTC
@@ -1087,7 +1111,8 @@ restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced a
    wm_lr_mult; D1 done 23:02: the 5x rate helps, so the Colab A/B of wm_lr_mult stays suggested),
    E3 (F2 done, inconclusive; F1 done 11:38: hurts; F3 done 23:48: (i) no measurable difference, (ii) hurts,
    (iii) pass; full swap: D_F3 degraded too; U1 no clear change, A1 no clear difference; F4 running,
-   ~07:30-08:30 UTC 2 January; Task 3 root cause 2 (g)). GPU A/B: the user
+   ~07:30-08:30 UTC 2 January; Task 3 root cause 2 (g); the user adopted decoder fine-tuning ~00:10 UTC, ported;
+   after F4 set the schedule in notebook 03 and its guide). GPU A/B: the user
    runs notebook 06; read its report against the readings fixed above (C1-C5). (Done: pan proxy, L_hold vs L_def, L_lat,
    V_crop32, seams A/B, Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res, E1, E2, the cap A/B, E4,
    E5: fails, evidence.md "E5".)
