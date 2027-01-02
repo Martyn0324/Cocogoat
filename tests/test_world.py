@@ -1019,6 +1019,12 @@ def test_task5_smoke_run_goes_end_to_end(tmp_path, monkeypatch):
     assert evals and all(len(r[k]) == len(r["wm_latent_mse"]) and all(map(math.isfinite, r[k]))
                          for r in evals for k in keys)
     assert (run / "worldgan" / "world_gan.pt").exists()
+    # by default the world GAN fine-tunes the decoder (the user's decision, 2 January 2027): tests/test_task5_decoder_ft
+    assert json.loads((run / "worldgan" / "DONE").read_text())["decoder_fine_tuned"] is True
+    assert "decoder" in torch.load(run / "worldgan" / "world_gan.pt", map_location="cpu", weights_only=False)
+    rec = [r for r in rows if r.get("kind") == "eval" and "rec_psnr" in r]
+    assert rec and all(math.isfinite(r["rec_fid"]) and math.isfinite(r["rec_psnr"]) for r in rec)
+    assert "fine-tuned decoder" in (run / "eval" / "report.md").read_text()
     final = json.loads((run / "eval" / "final_metrics.json").read_text())
     assert math.isfinite(final["image_fid_1024"]) and "video_mean_abs_frame_diff_256" in final
     assert math.isfinite(final["image_fd_clip_1024"]) and final["image_fd_clip_1024"] > 0
@@ -1510,10 +1516,11 @@ def test_task5_world_model_lr_multiplier_scales_only_the_world_models_updates(tm
     emb = rng.normal(size=(6, 768)).astype(np.float32)
     clip, params = torch.nn.utils.clip_grad_norm_, []
 
-    def recording_clip(ps, *a, **k):  # opt_G's parameters right before each of its steps
-        ps = list(ps)
-        params.append([q.detach().clone() for q in ps])
-        return clip(ps, *a, **k)
+    def recording_clip(ps, max_norm, *a, **k):  # opt_G's parameters right before each of its steps (opt_G clips
+        ps = list(ps)                           # at 10; the fine-tuned decoder's optimizer, at 1, is not recorded)
+        if max_norm == 10.0:
+            params.append([q.detach().clone() for q in ps])
+        return clip(ps, max_norm, *a, **k)
 
     monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", recording_clip)
 

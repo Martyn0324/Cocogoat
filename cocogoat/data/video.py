@@ -194,9 +194,10 @@ class LatentClipBank:
 
     valid_starts = ClipBank.valid_starts
 
-    def sample_clips(self, batch: int, length: int, xflip: bool = True,
-                     generator: torch.Generator | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-        """(B, T, C, h, w) float32 latents and the segment id of each clip."""
+    def sample_clips(self, batch: int, length: int, xflip: bool = True, generator: torch.Generator | None = None,
+                     return_index: bool = False) -> tuple[torch.Tensor, ...]:
+        """(B, T, C, h, w) float32 latents and the segment id of each clip. With ``return_index`` also the (B, T)
+        indices of their frames and whether each clip is mirrored ((B,) bool): the same draws either way."""
         starts = self.valid_starts(length)
         if len(starts) == 0:
             raise ValueError(f"no clip of length {length} fits inside a segment")
@@ -208,7 +209,8 @@ class LatentClipBank:
             flip = (torch.rand(batch, device=self.device, generator=generator) < 0.5).long()
         else:
             flip = torch.zeros(batch, dtype=torch.long, device=self.device)
-        return self.z[idx, flip[:, None]].float(), self.seg[pick]
+        z = self.z[idx, flip[:, None]].float()
+        return (z, self.seg[pick], idx, flip.bool()) if return_index else (z, self.seg[pick])
 
     def nbytes(self) -> int:
         return self.z.numel() * self.z.element_size()

@@ -31,7 +31,7 @@ The raw numbers behind it are in `evidence.md`, and the CPU benches that produce
 | 2.1 Long-term memory | No measurable difference | Comparison had no confidence intervals | Same memorisation as Task 2 (rotary time positions, so not the position bug) | Paired bootstrap CIs; validation-chosen checkpoints (done) | A meaningful A/B once the base model beats copy |
 | 3. Latent GAN | FID 64.8 vs reals, 27.2 vs decoded reals; stalled from 11.8k steps | Image critic diverged; decoder floor high | Established: image critic diverged once its R1/R2 weight decayed (gamma 2 -> 0.2). Likely: the VAE decoder (rFID 33) caps FID vs reals | gamma held (done, 0d0b7af; on a latent-GAN bench the decayed schedule stalled at the same point and ended 6% behind); longer VAE budget; resize decoder in the VAE (done, tested); VAE trained on 32 px crops (done, tested); best checkpoint exported (done, tested); decoder fine-tuned in the GAN stage against a real-pixel critic, on by default (the user's decision against the bench's rule; done, tested) | Training keeps improving after 12k steps; FID vs decoded reals below 27; FID vs reals limited by the VAE until its decoder improves (crops give it ~3x more steps per FLOP; f8 bench at equal compute: LPIPS 0.197 vs 0.229, FD 228 vs 396). The fine-tuned decoder reconstructed held-out images 21-26% better on the bench but decoded generated latents 14-20% worse in FD; at Task 3's scale not measured |
 | 4. 1024 px GAN | FID_1024 11.4 (base 11.06, still falling) | Base still improving at the end; SR only +0.7 dB over bicubic | Established: base stage budget-limited. The SR's small PSNR gain is by design (L1 + LPIPS loss): LPIPS 0.304 -> 0.168 | More base hours (user's budget); no change to the gamma schedules. A Frechet distance in CLIP space as a check on Inception FID, which can fall without better faces (done, tested) | Lower FID along the observed curve (11.15 -> 11.06 over the last hour: slow gains); if the gain is real, `fd_clip_1024` falls too |
-| 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32). Also: the first frames of generated videos came from outputs training never reached. On a CPU rehearsal, its first training: the world model does not learn motion, with its critics in charge (frames keep texture, lose the dynamics) or capped (predictions shrink toward the mean latent and fade); open (root cause 10) | Gradient checkpointing (done, tested): 0.43 GB per clip with the KV cache; window fix (done); context loss (done, tested); KV-cached rollout + pre-encoded latents: ~2.4x fewer FLOPs per step, 9 GB less GPU memory (done, tested); resize decoder in the VAE (done, tested); VAE trained on 128 px crops (done, tested) | Trains at batch 32 (~14 GB of activations), up to ~2.4x more steps per hour. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling); crops give it ~3.5x more steps per FLOP (bench, at equal compute: +4.6 to +5.5 dB, LPIPS 0.28-0.39x, FD 0.1-0.2x of whole-image training's); the resize decoder removes the row seams (1.34 on Colab; none on the bench). Motion: not yet shown to train (root cause 10: on the CPU bench the world model learns it too slowly at the default learning rate (it fits 16 clips in 3,000 steps only at 5x the rate), and at 5x it memorises 360 clips instead of generalising, but not 1440 (held-out error a third lower; opt-in `wm_lr_mult`, untested with the critics); a Haar CRPS over two rollouts, opt-in `wm_score = "haar"`, keeps the frames bright with plausible strokes, not the motion); watch `shrunk_copy_latent_mse` and `wm_latent_energy` |
+| 5. World GAN 1024 | Never trained | CUDA out of memory at the first batch | Established: 3.1 GB of saved activations per clip (100 GB at batch 32). Also: the first frames of generated videos came from outputs training never reached. On a CPU rehearsal, its first training: the world model does not learn motion, with its critics in charge (frames keep texture, lose the dynamics) or capped (predictions shrink toward the mean latent and fade); open (root cause 10) | Gradient checkpointing (done, tested): 0.43 GB per clip with the KV cache; window fix (done); context loss (done, tested); KV-cached rollout + pre-encoded latents: ~2.4x fewer FLOPs per step, 9 GB less GPU memory (done, tested); resize decoder in the VAE (done, tested); VAE trained on 128 px crops (done, tested); decoder fine-tuned in the world-GAN stage against real frames, Task 3's recipe (the user's decision; on by default, tested) | Trains at batch 32 (~14 GB of activations), up to ~2.4x more steps per hour. Its VAE needs a longer budget first (undertrained: 7.5k steps, LPIPS still falling); crops give it ~3.5x more steps per FLOP (bench, at equal compute: +4.6 to +5.5 dB, LPIPS 0.28-0.39x, FD 0.1-0.2x of whole-image training's); the resize decoder removes the row seams (1.34 on Colab; none on the bench). Motion: not yet shown to train (root cause 10: on the CPU bench the world model learns it too slowly at the default learning rate (it fits 16 clips in 3,000 steps only at 5x the rate), and at 5x it memorises 360 clips instead of generalising, but not 1440 (held-out error a third lower; opt-in `wm_lr_mult`, untested with the critics); a Haar CRPS over two rollouts, opt-in `wm_score = "haar"`, keeps the frames bright with plausible strokes, not the motion); watch `shrunk_copy_latent_mse` and `wm_latent_energy`. Decoder fine-tuning: on the Task 3 bench it reconstructed held-out images 21-26% better in FD but decoded generated latents 14-20% worse; untested on Task 5 (watch `rec_fid` / `rec_psnr` against `rec_*_start`), ~1.29x the FLOPs per step (estimate) |
 
 ## Colab run plan (in this order; the budgets are yours)
 
@@ -87,6 +87,14 @@ The raw numbers behind it are in `evidence.md`, and the CPU benches that produce
    rate's: Task 5 root cause 10, D1). Untested with the critics: run it as an arm in the same way, against
    `'{}'`. Set it when the stage starts: a run resumed with another value starts its world-GAN stage afresh (the
    checkpoint is archived).
+   The world-GAN stage now fine-tunes the decoder against an image critic that sees the real frames (the user's
+   decision, 2 January 2027; Task 3's recipe, root cause 2 (g); the encoder stays frozen). Watch `rec_fid` /
+   `rec_psnr` against `rec_*_start` in `worldgan/metrics.jsonl` (the decoder must not get worse at
+   reconstruction). `worldgan/world_gan.pt` carries the tuned decoder; generation, the final evaluation and the
+   SR stage's VAE round trip use it. Cost (estimates, `bench/task5_cost.py`): ~1.29x the FLOPs per step, so about
+   22% fewer steps in the same GAN_HOURS; its anchor's activations (~9.6 GiB at batch 32) come after the
+   generator's backward has freed its own, so the peak memory should not rise (not measured on a GPU).
+   `OVERRIDE = '{"img_real": "decoded", "dec_ft": false}'` keeps the decoder frozen (the stage as before).
    For steps 2 and 3: a VAE stage that you already started in the new folder with the old code no longer fits the
    new decoder, nor the crop-size critic. It is archived (`vae/ckpt/incompatible_*.pt`) and the stage
    starts over; it no longer crashes. To continue it with the old settings instead, pass this override:
@@ -362,7 +370,9 @@ noise only: one training run per arm).
    `img_real = "decoded"` and `dec_ft` off the stage is bit-for-bit what it was. F4 decides whether the
    default becomes the ramp (the rule, fixed before its result: CHECKPOINT.md). Cost (estimate,
    `bench/task3_cost.py`): ~108 GFLOPs per sample and step against ~90 (1.20x): the real pixels save the two
-   decodes of real latents, and the anchor adds one decoder forward and backward pass and LPIPS.
+   decodes of real latents, and the anchor adds one decoder forward and backward pass and LPIPS. Task 5's
+   world-GAN stage has the same recipe, on by default, since the same day (the user's decision; Task 5,
+   "Decoder fine-tuning").
 
 **Cost** (*measured* FLOPs, `bench/task3_cost.py`): ~90 GFLOPs per sample and step, of which the image critic
 is 52%, the decoder 23% (its two decodes of real latents 9%), the generator 12% and the latent critic 12%. No cheap
@@ -699,6 +709,24 @@ latent critic's gap and pair spread still rose as in the fully decayed arm (+3.8
 (`precompute_latents`, default on). Estimated FLOPs per training clip and step: ~3,220 -> ~1,340 (2.4x fewer);
 the frames no longer sit on the GPU (13.4 GB of uint8 frames -> 4.5 GB of fp16 latents). The whole pipeline now has
 an end-to-end smoke test (fake clips, 33 s on CPU).
+
+**Decoder fine-tuning** (the user's decision, 2 January 2027; on by default; *tested*,
+`tests/test_task5_decoder_ft.py`). The world-GAN stage now has Task 3's recipe (Task 3 root cause 2 (g)): `D_img`
+sees the real frames, each mirrored like its latent, against `Dec(G_img output)`, and the decoder trains with the
+generators (the encoder stays frozen, so the world model's latents do not move). Its gradient from `D_img` is
+rescaled at its last layer to `dec_adv` (0.1) times a reconstruction anchor's: L1 + LPIPS on posterior samples of
+training frames, never of the held-out clips. Each evaluation scores the tuned decoder's reconstructions of the
+first 2,000 held-out frames (`rec_fid`, `rec_psnr`, beside vae.pt's decoder's `rec_*_start`). The checkpoints carry
+the decoder and its optimizer, and `world_gan.pt` the decoder, which generation, the final evaluation and the SR
+stage's VAE round trip use. With `img_real = "decoded"` and `dec_ft` off the stage is what it was, bit for bit
+(*tested*: the weights, optimizer and random states, and every metric row of a 6-step run, against the previous
+code). Only `G_img`'s frames reach the decoder's adversarial gradient; the world model's predictions are judged as
+latents (`D_lat`, `D_T`), so the decoder is tuned on first frames, not on predicted ones. Cost (estimates,
+`bench/task5_cost.py`): +395 GFLOPs per clip and step (~1,340 -> ~1,735, 1.29x). The anchor saves 308 MiB of
+activations per sample (9.6 GiB at batch 32), but only after the generator's backward has freed its graph, and the
+generator's decode saves 8 MiB more per sample: the peak should stay where it was (a CPU count, not measured on a
+GPU). With `precompute_latents` each step also reads 3 x batch frames (~19 MB at batch 32) from the memory-mapped
+frame array on the host. Nothing of this is measured on Task 5 itself.
 
 **Expected result.** The world-GAN stage trains at batch 32 (~14 GB of activations; the frame bank drops from
 13.4 GB to 4.5 GB) with up to ~2.4x more steps per hour than without the cache and the latent bank (a FLOP count:

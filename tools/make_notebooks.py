@@ -308,8 +308,10 @@ display(Image(f'{run}/sr/samples/sr_final.png'))""",
         "Task 5: latent world-GAN - images and videos at 1024x1024 (~10 h)",
         "Inter4K (1,000 real 4K clips, 15 fps) downloaded on Colab. Per-frame beta-VAE at 256 px (1.5 h), then a "
         "latent image generator + an adversarial world model trained jointly (5.5 h) with three critics (latent "
-        "frame, decoded frame, temporal window), then a x4 SR GAN on native 1024 crops (2 h). One system, two "
-        "modes: world model OFF -> 1024 px images, ON -> 1024 px videos (mp4 + GIF). Text prompts work through CLIP. "
+        "frame, image frame: real frames vs decoded fakes, temporal window) and the VAE decoder, which trains with "
+        "them, anchored to its reconstructions (decoder fine-tuning, on by default since 2 January 2027), then a x4 "
+        "SR GAN on native 1024 crops (2 h). One system, two modes: world model OFF -> 1024 px images, ON -> 1024 px "
+        "videos (mp4 + GIF). Text prompts work through CLIP. "
         "Outputs: the settings cell's `RUN_DIR` (default `MyDrive/Cocogoat/runs/task5_v2/`).",
         [
             """# 4) GPU smoke test (tiny models on synthetic clips, always from scratch)
@@ -339,6 +341,12 @@ EVAL_HORIZON, VIDEO_FRAMES = 8, 24
 # training clips (it memorised 360; the default rate on 1440 clips: ~1.6x the held-out error); untested with the
 # critics: an A/B against '{}' in a second RUN_DIR.
 # Set it when a run starts (another value on a resumed run starts the world-GAN stage afresh).
+# The world-GAN stage fine-tunes the decoder against an image critic that sees the real frames (default since
+# 2 January 2027; the encoder stays frozen). Watch rec_fid / rec_psnr in worldgan/metrics.jsonl: the tuned
+# decoder's reconstructions of held-out frames, beside rec_fid_start / rec_psnr_start (the VAE's own decoder).
+# worldgan/world_gan.pt carries the tuned decoder (key 'decoder'); the SR stage and the final evaluation use it.
+# It costs ~1.3x the FLOPs per step (estimate; GPU time not measured).
+# '{"img_real": "decoded", "dec_ft": false}' keeps the decoder frozen, as before.
 OVERRIDE = '{}'""",
             """# 6) Data, VAE, world-GAN, SR, evaluation + videos (resumes automatically after a disconnect)
 !python -m cocogoat.tasks.task5_world_gan --max_clips {MAX_CLIPS} --vae_hours {VAE_HOURS} --gan_hours {GAN_HOURS} --sr_hours {SR_HOURS} --run_dir {RUN_DIR} --eval_horizon {EVAL_HORIZON} --video_frames {VIDEO_FRAMES} --override '{OVERRIDE}'""",

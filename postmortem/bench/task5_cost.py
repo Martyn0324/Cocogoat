@@ -5,6 +5,11 @@ and attention softmax are not counted). Per-step costs of the world-GAN generato
 in task5_world_gan.make_batch: one G_img sample, `roll` world-model calls on windows of ctx..ctx+roll-1 frames,
 one 256 px decode of the G_img sample (with grad), one decode of a real frame (no grad), and the critics' passes.
 
+The last lines are the decoder fine-tuning (img_real "pixels", dec_ft; the default since 2 January 2027), composed
+as bench/task3_cost.py composes Task 3's (a backward pass = 2x its forward, an input gradient alone = 1x; an
+estimate), and the activations its parts save for backward per sample (bf16 autocast, decoder blocks
+checkpointed; the meter of t5_mem.py: unique storages kept for backward; random LPIPS weights, same layers).
+
 Usage: python task5_cost.py
 """
 
@@ -22,6 +27,7 @@ from cocogoat.models.gan2d import Discriminator  # noqa: E402
 from cocogoat.models.latent_gan import LatentGenerator  # noqa: E402
 from cocogoat.models.sr import SRNet  # noqa: E402
 from cocogoat.models.vae import VAE  # noqa: E402
+from cocogoat.losses.perceptual import PerceptualLoss  # noqa: E402
 from cocogoat.models.world import WorldModel  # noqa: E402
 from cocogoat.nn import count_params  # noqa: E402
 from cocogoat.tasks.task5_world_gan import Task5Config  # noqa: E402
@@ -31,6 +37,54 @@ def gflops(fn) -> float:
     with torch.no_grad(), FlopCounterMode(display=False) as fc:
         fn()
     return fc.get_total_flops() / 1e9
+
+
+def saved_bytes(fn):
+    seen = {}
+
+    def pack(t):
+        s = t.untyped_storage()
+        seen[(s.data_ptr(), s.nbytes())] = s.nbytes()
+        return t
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda t: t):
+        out = fn()
+    return out, sum(seen.values())
+
+
+def decoder_ft_cost(cfg: Task5Config, vae: VAE, dec_gflops: float, enc_gflops: float):
+    lp = PerceptualLoss("cpu", random_weights=True)  # the layers of LPIPS-VGG (random weights: no download)
+    x = torch.rand(1, 3, cfg.low_res, cfg.low_res) * 2 - 1
+    lp_gflops = gflops(lambda: lp(x, x))  # both frames through VGG
+    removed = 2 * dec_gflops  # the no-grad decodes of real frames (critics' and generators' batches)
+    added = (dec_gflops  # weight gradients of the generators' decode of the G_img sample
+             + enc_gflops  # the anchor's posterior sample (no gradient)
+             + 3 * dec_gflops + dec_gflops * cfg.grad_checkpoint  # anchor decode fwd + bwd (+ block recompute)
+             + lp_gflops + 2 * lp_gflops / 2)  # LPIPS fwd on both frames; input gradient twice on one branch
+    print(f"decoder fine-tuning per clip and step: -{removed:.1f} (real frames' decodes) +{added:.1f} (anchor, "
+          f"decoder weight gradients) = {added - removed:+.1f} GFLOPs (LPIPS fwd {lp_gflops:.1f} on both frames)")
+    vae.decoder.grad_checkpoint = cfg.grad_checkpoint
+    z = vae.encode_normalized(x, sample=True)
+
+    def gen_decode():  # the generators' decode of a G_img sample: its latent needs a gradient
+        zi = z.clone().requires_grad_(True)
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            return vae.decode_normalized(zi).float()
+
+    def anchor():
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            x_rec = vae.decode_normalized(z).float()
+        return (x_rec - x).abs().mean() + cfg.dec_lpips * lp(x_rec, x)
+
+    rows = {}
+    vae.decoder.requires_grad_(False)
+    rows["generators' decode, decoder frozen"] = saved_bytes(gen_decode)[1]
+    vae.decoder.requires_grad_(True)
+    rows["generators' decode, decoder trains"] = saved_bytes(gen_decode)[1]
+    rows["anchor: decode + L1 + LPIPS"] = saved_bytes(anchor)[1]  # built after the generators' graph is freed
+    for k, v in rows.items():
+        print(f"  saved for backward, {k:36s} {v / 2**20:7.1f} MiB per sample, "
+              f"{v * cfg.batch / 2**30:5.2f} GiB at batch {cfg.batch}")
 
 
 def main():
@@ -78,6 +132,7 @@ def main():
     print(f"inference per 1024 px video frame (window {T - 1}): {frame:.1f} GFLOPs "
           f"(world model {rows[f'world model, {T - 1}-frame window'][1] / frame:.0%}, decode "
           f"{rows['VAE decoder (256 px)'][1] / frame:.0%}, SR {rows['SR x4 (256 -> 1024 px)'][1] / frame:.0%})")
+    decoder_ft_cost(cfg, vae, rows["VAE decoder (256 px)"][1], rows["VAE encoder (256 px)"][1])
 
 
 if __name__ == "__main__":

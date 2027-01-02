@@ -10,15 +10,22 @@ for the SR stage.  Conditioning: CLIP ViT-L/14 embedding of each clip (language-
 so both modes accept text prompts at inference.
 
 Stages (resumable): data -> vae (per-frame beta-VAE, f=8 -> 32x32x16 latents, Task 2 trainer)
--> worldgan (G_img + G_wm trained jointly with three RpGAN+R1/R2 critics) -> sr (Task 4 trainer)
--> eval (1024 px image metrics, video rollout metrics, mp4 + GIF videos, CLIP score).
+-> worldgan (G_img + G_wm trained jointly with three RpGAN+R1/R2 critics; the VAE decoder fine-tuned with them)
+-> sr (Task 4 trainer) -> eval (1024 px image metrics, video rollout metrics, mp4 + GIF videos, CLIP score).
 
 Critics of the world-GAN stage:
   D_lat  single-frame latent critic  (real frame latents vs G_img outputs and world-model predictions)
-  D_img  decoded-frame critic        (Dec(real latents) vs Dec(G_img outputs); decoded vs decoded)
+  D_img  image critic                (real frames vs Dec(G_img outputs))
   D_T    temporal critic             (windows [z_{t-3..t}, z_{t+1}]: real continuation vs predicted one)
 The world model also gets a decaying MSE anchor to the true future and is trained on its own
 rollouts (self-forcing), so errors it makes during generation are seen and penalised in training.
+
+Decoder fine-tuning (the default since 2 January 2027, the user's decision; Task 3's recipe): the decoder trains
+with the generators against D_img, the encoder stays frozen, and a reconstruction anchor (L1 + LPIPS on posterior
+samples of training frames) keeps it a decoder of the VAE's latents. Evaluations score its reconstructions of
+held-out frames (rec_fid, rec_psnr) beside vae.pt's decoder's (rec_*_start); world_gan.pt carries it ("decoder")
+for the SR stage's VAE round trip and for generation. img_real "decoded" with dec_ft off is the frozen-decoder
+stage as it was (D_img: Dec(real latents) vs Dec(G_img outputs)), bit for bit.
 
 Usage (Colab):
     python -m cocogoat.tasks.task5_world_gan
@@ -27,6 +34,7 @@ Usage (Colab):
 from __future__ import annotations
 
 import argparse
+import copy
 import dataclasses
 import gc
 import math
@@ -64,7 +72,7 @@ from cocogoat.tasks.common import (
 )
 from cocogoat.tasks.task1_gan64 import PixelCritic
 from cocogoat.tasks.task2_world import Task2Config, train_vae
-from cocogoat.tasks.task3_latent_gan import LatentCritic
+from cocogoat.tasks.task3_latent_gan import LatentCritic, balance_decoder_gradients, check_decoder_options, dec_adv_at
 from cocogoat.tasks.task4_hires import EVAL_PROMPTS as _FACE_PROMPTS  # noqa: F401  (kept for reference)
 from cocogoat.tasks.task4_hires import Task4Config, gap_prompt_bank, perturb, train_sr
 from cocogoat.train import (
@@ -194,6 +202,19 @@ class Task5Config:
     # (untested with the critics). Set it when a run starts: another value changes opt_G's groups, and a resumed
     # stage then archives its checkpoint and starts afresh.
     wm_lr_mult: float = 1.0
+    # Decoder fine-tuning (Task 3's recipe: task3_latent_gan's module docstring; postmortem, Task 3 root cause 2 (g)).
+    # img_real: D_img's reals, "decoded" (Dec of the real frames' latents) or "pixels" (the frames themselves,
+    # mirrored like their latents). dec_ft (needs "pixels"): the decoder trains with the generators, the encoder
+    # stays frozen. Its gradient from D_img on G_img's frames is rescaled at its last layer to dec_adv x the gradient
+    # of a reconstruction anchor (L1 + dec_lpips x LPIPS on posterior samples of training frames), and the anchor's
+    # gradient is added; AdamW dec_lr, betas (0.5, 0.9). dec_adv: one value (a constant) or two (a cosine from the
+    # first at the start to the second at the end of the budget). On by default (the user's decision, 2 January 2027);
+    # img_real "decoded" with dec_ft off: the frozen-decoder stage as it was.
+    img_real: str = "pixels"
+    dec_ft: bool = True
+    dec_adv: tuple = (0.1,)
+    dec_lr: float = 2e-5
+    dec_lpips: float = 1.0
     ot_weight: tuple = (0.1, 0.01)
     ctx_noise: float = 0.05
     ema_kimg: tuple = (10.0, 200.0)
@@ -473,6 +494,7 @@ class WindowCritic(LatentCritic):
 
 
 def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_dir: Path) -> Path:
+    check_decoder_options(cfg)
     if cfg.wm_score not in WM_SCORES:
         raise ValueError(f"wm_score must be one of {WM_SCORES}, not {cfg.wm_score!r}")
     if cfg.wm_score != "mse" and cfg.wm_samples < 2:
@@ -490,6 +512,8 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
         train_clips = n_clips - cfg.holdout_clips
         train_mask = seg < train_clips
         train_idx = np.flatnonzero(train_mask)
+        train_rows = _Rows(low, train_idx)  # pixel frames from the (memory-mapped) array: the bank may hold latents
+        pixels = cfg.img_real == "pixels"
         if cfg.precompute_latents:
             # The VAE is frozen and encode() returns posterior means, so each training latent can be computed once
             # (and once for its mirror image, the x-flip). This takes the encoder out of the training step (2 x B x
@@ -540,14 +564,40 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                  CriticSlot("T", c_T, opts["T"], gamma=cfg.gamma_T[0])]
         trainer = AdversarialTrainer(slots, device, amp=cfg.amp, reg_every=cfg.reg_every)
 
+        opt_dec = lpips = None
+        if cfg.dec_ft:
+            from cocogoat.losses.perceptual import PerceptualLoss
+
+            vae.decoder.requires_grad_(True)
+            opt_dec = torch.optim.AdamW(vae.decoder.parameters(), lr=cfg.dec_lr, betas=(0.5, 0.9), weight_decay=0.0)
+            # LPIPS from its own seed: random weights (CPU tests) are then the same in every session, so a resumed
+            # run trains on the same loss (they are not in the checkpoint), and the training stream is untouched
+            with torch.random.fork_rng(devices=[]):
+                torch.manual_seed(0)
+                lpips = PerceptualLoss(device, random_weights=cfg.metrics == "random")
+
         step, nimg, elapsed, best = 0, 0, 0.0, float("inf")
         st = rd.load_checkpoint()
-        if load_compatible(rd, {"G_img": G_img, "G_wm": G_wm, "D_lat": D_lat, "D_img": D_img, "D_T": D_T,
-                                "E_img": E_img, "E_wm": E_wm, "opt_G": opt_G, "opt_lat": opts["lat"],
-                                "opt_img": opts["img"], "opt_T": opts["T"]}, st):
+        # vae.pt's decoder stays the reference of rec_*_start whenever the decoder in use may differ from it
+        vae0 = copy.deepcopy(vae).requires_grad_(False) if cfg.dec_ft or (st and "decoder" in st) else vae
+        modules = {"G_img": G_img, "G_wm": G_wm, "D_lat": D_lat, "D_img": D_img, "D_T": D_T, "E_img": E_img,
+                   "E_wm": E_wm, "opt_G": opt_G, "opt_lat": opts["lat"], "opt_img": opts["img"], "opt_T": opts["T"]}
+        if st and "decoder" in st:  # the decoder these generators trained with, even if dec_ft is now off
+            modules["decoder"] = vae.decoder
+            if opt_dec is not None and "opt_dec" in st:
+                modules["opt_dec"] = opt_dec
+        resumed = load_compatible(rd, modules, st)
+        if resumed:
             step, nimg, elapsed, best = st["step"], st["nimg"], st["elapsed"], st.get("best", best)
             set_rng_state(st["rng"])
-            rd.print(f"resumed world-GAN at step {step}")
+            rd.print(f"resumed world-GAN at step {step}"
+                     + (" with the fine-tuned decoder it trained with" if "decoder" in modules else ""))
+        tuned = cfg.dec_ft or (resumed and "decoder" in modules)  # the decoder in use may differ from vae.pt's
+        if not tuned:
+            vae0 = vae
+
+        def decoder_state() -> dict:
+            return {"decoder": vae.decoder.state_dict()} if tuned else {}
 
         # Without gradients, encode_normalized / decode_normalized split their frames into passes by pixel count
         # (vae.BULK_PIXELS: 32 frames per pass at 256 px), so these calls may take any number of frames.
@@ -569,16 +619,24 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             c = emb_t[starts_seg]
             return perturb(c, cfg.cond_noise) if perturbed else F.normalize(c, dim=-1)
 
-        def sample_clips(b):
+        def sample_clips(b):  # -> clips, segment ids, (b, T) indices of their frames in the bank, mirrored (b,)
             if cfg.precompute_latents:  # same random draws as below: same clips and flips, already encoded
-                return bank.sample_clips(b, T)
+                return bank.sample_clips(b, T, return_index=True)
             starts = bank.valid_starts(T)
             pick = starts[torch.randint(len(starts), (b,), device=device)]
             idx = pick[:, None] + torch.arange(T, device=device)[None]
             x = bank.to_float(bank.frames[idx])
             flip = torch.rand(b, device=device) < 0.5
             x = torch.where(flip[:, None, None, None, None], x.flip(4), x)
-            return x, bank.seg[pick]
+            return x, bank.seg[pick], idx, flip
+
+        def frame_pixels(k, flip):  # training frames k (bank indices) in [-1, 1], mirrored where flip
+            if cfg.precompute_latents:  # the bank holds latents: read the frames from the array
+                x = torch.from_numpy(train_rows[k.cpu().numpy()]).to(device).permute(0, 3, 1, 2)
+            else:
+                x = bank.frames[k]
+            x = ClipBank.to_float(x)
+            return torch.where(flip[:, None, None, None], x.flip(3), x)
 
         def rollout(g_wm, ctx_z, steps, c, return_context=False):
             if ctx_z.shape[1] + steps - 1 <= cfg.wm.max_frames:  # training rollouts: no sliding, so a key/value
@@ -598,7 +656,7 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
         adv_scale = {"s": 1.0}  # GradScale factor of the critics' gradient on the predicted frames (wm_adv_cap)
 
         def make_batch(g_img, g_wm, with_grad: bool):
-            x, segs = sample_clips(cfg.batch)
+            x, segs, frame_idx, flip = sample_clips(cfg.batch)
             z = x if cfg.precompute_latents else encode(x)
             c = clip_cond(segs)
             ctx_z = z[:, :cfg.ctx] + cfg.ctx_noise * torch.randn_like(z[:, :cfg.ctx])
@@ -627,11 +685,14 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             jp = torch.randint(cfg.roll, (cfg.batch,), device=device)
             preds_adv = GradScale.apply(preds, adv_scale) if with_grad and cfg.wm_adv_cap > 0 else preds
             pred_frames = preds_adv[torch.arange(cfg.batch, device=device), jp]
-            with torch.no_grad(), autocast(device, cfg.amp):
-                x_real_dec = decode(real_frames).float()
+            if pixels:  # the image critic's reals: the same frames themselves, mirrored like their latents
+                x_real = frame_pixels(frame_idx[torch.arange(cfg.batch, device=device), j], flip)
+            else:
+                with torch.no_grad(), autocast(device, cfg.amp):
+                    x_real = decode(real_frames).float()
             fake_seq = torch.cat([z[:, :cfg.ctx], preds_adv], dim=1)
             real = {"lat": torch.cat([real_frames, z[torch.arange(cfg.batch, device=device), cfg.ctx + jp]]),
-                    "img": x_real_dec, "win": windows(real_seq)}
+                    "img": x_real, "win": windows(real_seq)}
             fake = {"lat": torch.cat([zi, pred_frames]), "img": xi, "win": windows(fake_seq)}
             cond = {"lat": torch.cat([c, c]), "img": c, "T": c.repeat_interleave(cfg.roll, 0)}
             extra = {"preds": preds, "target": z[:, cfg.ctx:], "ctx_preds": ctx_preds, "ctx_target": z[:, 1:cfg.ctx],
@@ -659,8 +720,7 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                 # stream at each session's first evaluation, they changed with every resume and shifted the batches
                 # drawn after it.
                 idx = torch.randint(len(bank), (n,), generator=torch.Generator().manual_seed(0))
-                rows = _Rows(low, train_idx)  # pixel frames from the (memory-mapped) array: the bank may hold latents
-                fs = [feat(ClipBank.to_float(torch.from_numpy(rows[idx[i:i + 250].cpu().numpy()]).to(device)
+                fs = [feat(ClipBank.to_float(torch.from_numpy(train_rows[idx[i:i + 250].cpu().numpy()]).to(device)
                                              .permute(0, 3, 1, 2))).cpu().numpy() for i in range(0, n, 250)]
                 real_feats["f"] = np.concatenate(fs)
             return real_feats["f"]
@@ -672,6 +732,31 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                 zt = fixed_train_latents(bank, cfg.ctx + H, 128, None if cfg.precompute_latents else encode)
                 shrink["alpha"] = None if zt is None else fit_shrink(zt, cfg.ctx)
             return shrink["alpha"]
+
+        rec_ref = {}
+
+        @torch.no_grad()
+        def rec_metrics(model) -> dict:
+            """A decoder's reconstructions (posterior means) of held-out frames, the first 2000 (the VAE stage's
+            evaluation frames): FD vs the frames (features as image_fid_256's) and PSNR."""
+            n = min(len(test), 2000)
+            if "z" not in rec_ref:  # the frozen encoder's latents and the frames' features, once per session
+                zs, fs = [], []
+                for i in range(0, n, 250):
+                    x = ClipBank.to_float(test.frames[i:min(i + 250, n)])
+                    with autocast(device, cfg.amp):
+                        zs.append(vae.encode_normalized(x).float())
+                    fs.append(feat(x).cpu().numpy())
+                rec_ref.update(z=torch.cat(zs), stats=gaussian_stats(np.concatenate(fs)))
+            ps, fs = [], []
+            for i in range(0, n, 250):
+                x = ClipBank.to_float(test.frames[i:min(i + 250, n)])
+                with autocast(device, cfg.amp):
+                    r = model.decode_normalized(rec_ref["z"][i:i + 250]).float().clamp(-1, 1)
+                ps.append(psnr(r, x))
+                fs.append(feat(r).cpu().numpy())
+            return {"rec_fid": frechet_distance(*rec_ref["stats"], *gaussian_stats(np.concatenate(fs))),
+                    "rec_psnr": float(torch.cat(ps).mean())}
 
         @torch.no_grad()
         def evaluate(tag):
@@ -716,6 +801,11 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                     rows += [torch.cat([holdout[r, :cfg.ctx], holdout[r, cfg.ctx:]]),
                              torch.cat([holdout[r, :cfg.ctx], pd[r]])]
                 save_grid(torch.cat(rows), rd.path / "samples" / f"rollout_{tag}.png", nrow=cfg.ctx + H, max_side=8192)
+            if tuned and len(test):  # the decoder in use on held-out frames, beside vae.pt's (rec_*_start, once)
+                if "start" not in rec_ref:
+                    rec_ref["start"] = {f"{k}_start": v for k, v in rec_metrics(vae0).items()}
+                m.update(rec_metrics(vae))
+                m.update(rec_ref["start"])
             m.update(step=step, kimg=nimg / 1000, hours=clock.now() / 3600, tag=tag)
             rd.log_metrics(kind="eval", **m)
             rd.print(f"[world-gan eval {tag}] " + " ".join(
@@ -730,7 +820,21 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                                 "E_wm": E_wm.state_dict(), "opt_G": opt_G.state_dict(),
                                 "opt_lat": opts["lat"].state_dict(), "opt_img": opts["img"].state_dict(),
                                 "opt_T": opts["T"].state_dict(), "step": step, "nimg": nimg, "elapsed": clock.now(),
-                                "best": best, "rng": rng_state()})
+                                "best": best, "rng": rng_state(), **decoder_state(),
+                                **({"opt_dec": opt_dec.state_dict()} if opt_dec is not None else {})})
+
+        def decoder_step(ratio: float) -> dict:
+            """The decoder's adversarial gradient (already in .grad, from D_img on G_img's frames) rescaled to ratio x
+            the anchor's at its last layer, plus the anchor's: L1 + LPIPS on posterior samples of training frames."""
+            k = torch.randint(len(bank), (cfg.batch,), device=device)
+            x = frame_pixels(k, torch.rand(cfg.batch, device=device) < 0.5)
+            with autocast(device, cfg.amp):
+                x_rec = decode(vae.encode_normalized(x, sample=True)).float()
+            rec = (x_rec - x).abs().mean() + cfg.dec_lpips * lpips(x_rec, x)
+            w = balance_decoder_gradients(vae.decoder, vae.decoder.out.weight, rec, ratio)
+            torch.nn.utils.clip_grad_norm_(vae.decoder.parameters(), 1.0)
+            opt_dec.step()
+            return {"dec_rec": rec.detach(), "dec_w": w, "dec_adv": ratio}
 
         budget = cfg.gan_hours * 3600
         clock = TrainClock(elapsed)
@@ -772,9 +876,12 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
                                       adv_scale)
             loss = adv + mse_w * (anchor + anchor_ctx) + ot_w * ot
             opt_G.zero_grad(set_to_none=True)
+            if opt_dec is not None:
+                opt_dec.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(list(G_img.parameters()) + list(G_wm.parameters()), 10.0)
             opt_G.step()
+            dec_stats = decoder_step(dec_adv_at(cfg.dec_adv, progress)) if opt_dec is not None else {}
             nimg += cfg.batch
             step += 1
             beta = ema_beta(cfg.batch, cosine_interp(*cfg.ema_kimg, progress), nimg)
@@ -783,8 +890,8 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
             n_log += 1
             if step % cfg.log_every == 0:
                 dt = time.time() - t_log
-                stats = {**to_floats(d_stats), **to_floats(g_stats), "wm_mse": float(mse.detach()),
-                         "wm_mse_ctx": float(mse_ctx.detach()), "mse_w": mse_w,
+                stats = {**to_floats(d_stats), **to_floats(g_stats), **to_floats(dec_stats),
+                         "wm_mse": float(mse.detach()), "wm_mse_ctx": float(mse_ctx.detach()), "mse_w": mse_w,
                          "ot": float(ot), "ot_w": ot_w, "lr": lr, "wm_adv_scale": adv_scale["s"],
                          "it_per_s": n_log / max(dt, 1e-9)}
                 if cfg.wm_score != "mse":
@@ -823,8 +930,8 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
         final = evaluate("final")
         torch.save({"E_img": E_img.state_dict(), "E_wm": E_wm.state_dict(),
                     "G_img_config": dataclasses.asdict(cfg.G_img), "wm_config": dataclasses.asdict(cfg.wm),
-                    "metrics": final, "vae_path": str(vae_path)}, out_path)
-        rd.mark_done({"final": final, "budget_hours": cfg.gan_hours, "steps": step})
+                    "metrics": final, "vae_path": str(vae_path), **decoder_state()}, out_path)
+        rd.mark_done({"final": final, "budget_hours": cfg.gan_hours, "steps": step, "decoder_fine_tuned": tuned})
         del bank, test, trainer
         gc.collect()
         torch.cuda.empty_cache()
@@ -835,12 +942,23 @@ def train_worldgan(cfg: Task5Config, vae_path: Path, low, seg, emb, device, run_
 # generation API (the "one system with a world-model toggle")
 # --------------------------------------------------------------------------------------
 
+def load_tuned_decoder(vae, world_state: dict) -> bool:
+    """Put the decoder that world_gan.pt's generators trained with into ``vae``, if the stage fine-tuned one (key
+    "decoder"); False (``vae`` unchanged) when it kept vae.pt's."""
+    if "decoder" not in world_state:
+        return False
+    vae.decoder.load_state_dict(world_state["decoder"])
+    return True
+
+
 class WorldGANSystem:
-    """Loads VAE + G_img + world model + SR and generates images or videos."""
+    """Loads VAE + G_img + world model + SR and generates images or videos (decoding with the fine-tuned decoder
+    when the world-GAN stage trained one)."""
 
     def __init__(self, world_path: Path, sr_path: Path, device, amp: bool = True):
         st = torch.load(world_path, map_location="cpu", weights_only=False)
         self.vae = load_vae(st["vae_path"], device).requires_grad_(False).eval()
+        self.decoder_fine_tuned = load_tuned_decoder(self.vae, st)
         self.G_img = LatentGenerator(LatentGeneratorConfig(**st["G_img_config"])).to(device).eval()
         self.G_img.load_state_dict(st["E_img"])
         self.G_wm = WorldModel(WorldModelConfig(**st["wm_config"])).to(device).eval()
@@ -1008,13 +1126,19 @@ def final_eval(cfg: Task5Config, low, seg, hr, hr_clip, emb, gap, world_path: Pa
              "mean abs frame diff (256 px): generated vs real temporal change per 15 fps step (too low = frozen "
              "video, too high = flicker).",
              "Videos: videos/*.mp4 (+ .gif previews); prompt strips: samples/prompt*_strip.png; "
-             "prompt images: samples/prompts_images.png.", "Prompts: " + "; ".join(prompts)]))
+             "prompt images: samples/prompts_images.png.", "Prompts: " + "; ".join(prompts)]
+            + (["Decoder: these outputs were decoded with the fine-tuned decoder of the world-GAN stage (world_gan.pt, "
+                "key 'decoder'; the SR stage's VAE round trip uses it too if world_gan.pt existed when the SR stage "
+                "ran). Its reconstructions of held-out frames: the world-GAN stage's eval rows (rec_fid, rec_psnr; "
+                "vae.pt's decoder: rec_fid_start, rec_psnr_start)."]
+               if sys_.decoder_fine_tuned else [])))
         rd.mark_done(m)
         rd.print("final: " + " ".join(f"{k}={v:.4g}" if isinstance(v, float) else f"{k}={v}" for k, v in m.items()))
         return m
 
 
 def run(cfg: Task5Config) -> dict:
+    check_decoder_options(cfg)
     device = setup_torch(cfg.device)
     seed_everything(cfg.seed)
     root = Path(cfg.run_dir)
@@ -1060,6 +1184,12 @@ def run(cfg: Task5Config) -> dict:
                 t4.sr_crop, t4.sr_batch = 32, 2
             t4.sr_mapped_prob = cfg.sr_mapped_prob
             vae = load_vae(str(vae_path), device).requires_grad_(False).eval()
+            if world_path.exists():  # the round trip through the decoder that generation uses
+                if load_tuned_decoder(vae, torch.load(world_path, map_location="cpu", weights_only=False)):
+                    rd.print("SR: the VAE round trip decodes with the world GAN's fine-tuned decoder")
+            elif cfg.dec_ft:
+                rd.print("warning: no world_gan.pt yet, so the SR's VAE round trip (sr_mapped_prob, the *_mapped "
+                         "validation) decodes with vae.pt's decoder, not the fine-tuned one that generation will use")
             scale = cfg.hr_res // cfg.low_res
 
             @torch.no_grad()

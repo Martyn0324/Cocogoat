@@ -20,7 +20,7 @@ flowchart LR
     GW --> ZT["z_1 ... z_T"]
     ZT -->|autoregressive| GW
   end
-  Z0 & ZT --> DEC["frozen VAE decoder"] --> F256["256 px frames"] --> SR["SR x4"] --> OUT["1024 px image / mp4"]
+  Z0 & ZT --> DEC["VAE decoder (fine-tuned)"] --> F256["256 px frames"] --> SR["SR x4"] --> OUT["1024 px image / mp4"]
 ```
 
 ## Critics and training
@@ -29,13 +29,16 @@ flowchart LR
 flowchart TB
   subgraph Critics["three RpGAN + R1/R2 critics"]
     DL["D_lat: single latent<br/>real vs G_img output and G_wm predictions"]
-    DI["D_img: Dec(real latent) vs Dec(G_img output)<br/>decoded vs decoded"]
+    DI["D_img: real frame vs Dec(G_img output)"]
     DT["D_T temporal: window z(t-3..t) + z(t+1)<br/>real continuation vs predicted"]
   end
   CTX["4 real context frames"] --> RO["self-forcing rollout, 4 steps"] --> DT & DL
   RO --> MSE["MSE anchor to true future<br/>and to the next real frame inside the context<br/>weight 1.0 to 0.05 (critics take over)"]
   OT["OT penalty on G_img"] --> GSUM
   DL & DI & DT & MSE --> GSUM["G_img + G_wm update, EMA"]
+  DI -.->|"its gradient on Dec(G_img output), scaled by w"| DD
+  AN["anchor: L1 + LPIPS on posterior samples<br/>of training frames"] --> DD
+  DD["decoder update (AdamW 2e-5, encoder frozen)<br/>w = dec_adv x |grad anchor| / |grad adv| at its last layer"]
 ```
 
 Image batches and clip batches are mixed in one run, so the same generator serves both modes.
@@ -45,6 +48,8 @@ Image batches and clip batches are mixed in one run, so the same generator serve
 - Image mode: FID, KID, precision and recall at 1024 px, plus CLIP score.
 - Video mode: per-horizon PSNR, SSIM and LPIPS against held-out clips, with the copy-last-frame baseline.
 - mp4 and GIF videos.
+- With the fine-tuned decoder, each world-GAN evaluation also scores its reconstructions of held-out frames
+  (`rec_fid`, `rec_psnr`), beside those of the VAE's own decoder (`rec_fid_start`, `rec_psnr_start`).
 
 ## After the post-mortem (December 2026)
 
@@ -92,3 +97,33 @@ critics, MSE anchor) the world model fitted 16 clips only at 5x; at 5x it memori
 error about 1.6x as high (post-mortem, Task 5 root cause 10, D1). Untested with the critics: an A/B against `'{}'`,
 in a second folder. It logs `wm_lr` beside `lr`. Set it when a run starts: a run
 resumed with another value starts the world-GAN stage afresh (its checkpoint is archived).
+
+## Decoder fine-tuning (2 January 2027)
+
+**What changed.** The image critic `D_img` now sees the real frames (`img_real = "pixels"`, each mirrored like
+its latent) against `Dec(G_img output)`, and the decoder trains with the generators (`dec_ft`; the encoder stays
+frozen, so the latents the world model learns do not move). The decoder's gradient from `D_img` is rescaled at its
+last layer to `dec_adv` (default 0.1) times a reconstruction anchor's gradient (L1 + LPIPS on posterior samples of
+training frames, as in the VAE's own training), and the anchor's gradient is added. This is Task 3's recipe
+(notebook 03's guide, "Decoder fine-tuning"); the user extended it to Task 5 on 2 January 2027.
+
+**Why, and what is known.** The decoder caps the quality of every frame. On the post-mortem's CPU bench (Task 3,
+single images) the fine-tuned decoder reconstructed held-out images 21-26% better in FD but decoded generated
+latents 14-20% worse. On Task 5 nothing is measured: not at this scale, not with the world model or the SR stage.
+
+**What to watch.** In `worldgan/metrics.jsonl`: `rec_fid` / `rec_psnr` against `rec_fid_start` /
+`rec_psnr_start` (the decoder must not get worse at reconstruction), and `image_fid_256` as before.
+
+**Using the results.** `worldgan/world_gan.pt` holds the tuned decoder (key `decoder`). `WorldGANSystem`
+(generation and the final evaluation) decodes with it, and the SR stage's VAE round trip (`sr_mapped_prob`, the
+`*_mapped` validation) uses it when `world_gan.pt` exists before the SR stage runs (in a full run it does). A
+world-GAN checkpoint saved before this change is resumed with the fine-tuning starting from that step.
+
+**Cost** (estimates, `postmortem/bench/task5_cost.py`). Each step gains an anchor batch (an encoder pass, a
+decoder pass with gradients, LPIPS at 256 px) and the decoder's weight gradients, and drops the two decodes of real
+frames: ~1,735 GFLOPs per clip against ~1,340 (1.29x), so about 22% fewer steps in the same `GAN_HOURS`. The
+anchor's activations (~9.6 GiB at batch 32) come after the generator's backward has freed its own, so the peak
+memory should not rise. GPU time and memory are not measured.
+
+**Turning it off.** `OVERRIDE = '{"img_real": "decoded", "dec_ft": false}'` runs the frozen-decoder stage as
+before.

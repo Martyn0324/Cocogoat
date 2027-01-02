@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-02 ~01:10 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-02 ~02:10 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -1043,8 +1043,33 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   measurable difference -> the constant (0.1,): one setting fewer, and it is F1's recipe, run to 4000 steps (the
   same preference for the simpler of two equal arms as F1 vs F3). (b)-(d) are reported beside it and do not
   choose. The user can override either way.
-  Open question for the user: Task 5's world-GAN stage has its own decoded-frame critic with a frozen VAE; the
-  port covers Task 3 only (not asked for Task 5).
+  TASK 5 PORT (the user's answer ~01:40 UTC to "Should Task 5's world GAN also fine-tune its decoder in this
+  Colab run?": "Port to Task 5"; I had recommended keeping it frozen). Done ~02:10 UTC, defaults ON:
+  Task5Config.img_real "pixels", dec_ft True, dec_adv (0.1,), dec_lr 2e-5, dec_lpips 1.0 (check_decoder_options
+  shared with Task 3, first line of run() and train_worldgan). D_img's reals = the training frames themselves,
+  mirrored like their latents (LatentClipBank.sample_clips(..., return_index=True) gives the frame indices and
+  flips; frame_pixels reads them from the memory-mapped array, or bank.frames without precompute_latents). After
+  opt_G.step(): decoder_step (anchor on posterior samples of random training frames, batch cfg.batch; encoder
+  pass each step: the bank holds means only). LPIPS is built under its own seed (fork_rng): random weights (CPU
+  tests) are the same in every session, so the exact-resume test passes (the root cause of its failure after the
+  default switch: the resumed session, seed 1, drew another random LPIPS). rec_fid / rec_psnr on the first 2,000
+  held-out frames (posterior means, cached) beside rec_*_start (vae.pt's decoder, vae0). ckpt/latest.pt carries
+  "decoder" + "opt_dec"; world_gan.pt "decoder"; DONE "decoder_fine_tuned". load_tuned_decoder: WorldGANSystem
+  (generation, final_eval; report note) and the SR stage's lr_map (when world_gan.pt exists; else a warning).
+  Only G_img's frames reach the decoder's adversarial gradient (D_img never sees world-model predictions).
+  Tests: tests/test_task5_decoder_ft.py (6 tests; 9 of 9 mutants caught after adding the posterior-sample
+  assertion: $S/t5port/mutants.py), test_world.py smoke test checks the default (RED then GREEN), the
+  lr-multiplier test now records opt_G's clip calls only (max_norm 10; the decoder's is 1). Off path
+  (img_real "decoded", dec_ft False) BIT-FOR-BIT the previous module (6 steps, gan_hours 1e9, global RNGs seeded:
+  0 differences in world_gan.pt, ckpt/latest.pt and 13 metric rows; $S/t5port/same/). Cost (bench/task5_cost.py,
+  new last lines): +394.9 GFLOP per clip and step (~1,340 -> ~1,735, 1.29x); saved activations per sample: the
+  generators' decode 90.9 -> 98.9 MiB, the anchor 308.1 MiB (9.63 GiB at batch 32, after the G graph is freed).
+  Docs: module docstring, notebook 05 intro and cell 5 comment (regenerated; only 05 changed), its guide
+  ("Decoder fine-tuning (2 January 2027)"), postmortem.md (table row 5, run plan item 3, Task 5 "Decoder
+  fine-tuning" paragraph, (g)). AFTER F4: if the SCHEDULE RULE picks the ramp, set Task 5's dec_adv too (and its
+  guide's "default 0.1" and the Task 5 paragraph's "(0.1)"). Task 3's LPIPS is still built from the session's
+  RNG (same issue for a resumed CPU smoke run with a new seed; real runs use the pretrained LPIPS: no effect).
+  FULL SUITE after the Task 5 port (ended 02:20 UTC, OMP_NUM_THREADS=1, beside F4): 124 passed in 489 s.
  (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
   gives readable results from "Run all"). Done ~17:33 UTC, not yet run on a GPU:
   - ARMS = TW, ES, HA ('--loss haar', the CPU run's options); MS stays optional. READINGS FOR HA, fixed ~17:18 UTC
