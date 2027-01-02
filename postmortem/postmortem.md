@@ -1,6 +1,6 @@
 # Cocogoat post-mortem: root causes, fixes and expected results
 
-December 2026. This report replaces an earlier draft (`postmortem_draft.md`, removed; it is in the git history).
+December 2026 to January 2027. This report replaces an earlier draft (`postmortem_draft.md`, removed; it is in the git history).
 The raw numbers behind it are in `evidence.md`, and the CPU benches that produced the new measurements are in
 `bench/`.
 
