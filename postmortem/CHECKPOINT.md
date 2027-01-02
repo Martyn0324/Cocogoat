@@ -1,4 +1,4 @@
-# Checkpoint: post-mortem and fixes (updated 2027-01-02 ~02:10 UTC)
+# Checkpoint: post-mortem and fixes (updated 2027-01-02 ~07:15 UTC)
 
 Cold-start notes. Branch `claude/cocogoat-revival-glfnmz` (commit and push only there; no PR unless asked).
 Read `postmortem.md` (the final report; items marked "running" wait for bench results) and `evidence.md`
@@ -139,8 +139,8 @@ setsid nohup $f >> ${f%.sh}_r.out 2>&1 < /dev/null & done`, then the watcher $S/
 snap_r.sh = snap.sh without 2500/3000 (done); chain_r.sh = chain.sh without part 1 (done). Pace: F3 10.9 s/step
 (1000 left: ~00:00 UTC 2 January, then f3_read, the full swap and U1/A1), D1 1.25 s/step (~22:50), F4 ~07:00-09:00
 UTC 2 January. F3 ended 23:48 UTC; its chains (f3_read, the full swap, U1/A1) ended 00:05 UTC 2 January: snap_r.sh,
-chain_r.sh and chain2.sh are done. Still running: F4 ($S/dec/f4.sh, ~10 s/step, ~07:30-08:30 UTC) and
-$S/dec/f4chain.sh (waits for F4).
+chain_r.sh and chain2.sh are done. F4 ended 07:00 UTC 2 January and $S/dec/f4chain.sh 07:06 UTC ("F4 RESULT"
+below); no bench of mine is running now.
 Third restart 2027-01-01 ~02:51 UTC killed every job (details in the E5/E5b block below). For the jobs running
 now, after a restart run `cd $S && setsid nohup ./relaunch2.sh > relaunch2.log 2>&1 < /dev/null &`: it restarts
 $S/dec/orch.sh (F1, F2) and $S/e5r/orch.sh (E5, E5b); every arm resumes from its checkpoint. relaunch.sh (below)
@@ -1070,6 +1070,18 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   guide's "default 0.1" and the Task 5 paragraph's "(0.1)"). Task 3's LPIPS is still built from the session's
   RNG (same issue for a resumed CPU smoke run with a new seed; real runs use the pretrained LPIPS: no effect).
   FULL SUITE after the Task 5 port (ended 02:20 UTC, OMP_NUM_THREADS=1, beside F4): 124 passed in 489 s.
+  F4 RESULT (ended 2027-01-02 07:00 UTC; $S/dec/decswap/f4_read.txt 07:01, decswap_f4.txt / .json 07:06):
+  (a) FD(F4)/FD(F1) 0.954, fd_rec 0.990 -> NO MEASURABLE DIFFERENCE -> by the SCHEDULE RULE the constant,
+  dec_adv (0.1,), stays the default in Task 3 and Task 5 (already so; no code change). (b) FD(F4)/FD(F2) 1.107 ->
+  hurts. (c) fd_rec 153.7 <= 230.0 -> pass. (d) S1 of D_F4: L_hold 1.208, F2 1.160 -> degraded; S2 0.735 ->
+  improved (PSNR 23.48 vs 22.28 dB). All four as I predicted; the user's theory predicted (a) helps and (b) not
+  hurts. Beside: F4's own generator FD 1247.8 with D0, 1485.9 with D_F4 (1.191x; F1's 1.196x, F3's 1.154x).
+  Written: evidence.md ("F4", table by step), postmortem.md ((g): F4's result, "14-21%" and "precision down
+  22-41%" now that D_F4 is in; table rows 3 and 5; Task 3 expected result), notebook 03's guide (the constant
+  stays), notebook 05's guide (14-21%). Docs only (no code, no notebook generator change): no test run needed.
+  NOT MEASURED ON COLAB AS SHIPPED (noted for the user, no change made): Task 3's and Task 5's evaluations score
+  generated samples through the tuned decoder only; the bench's S1 (the same latents through vae.pt's decoder)
+  has no Colab counterpart. A post-hoc decode of G_ema_best.pt's latents with vae.pt's decoder would give it.
  (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
   gives readable results from "Run all"). Done ~17:33 UTC, not yet run on a GPU:
   - ARMS = TW, ES, HA ('--loss haar', the CPU run's options); MS stays optional. READINGS FOR HA, fixed ~17:18 UTC
@@ -1145,9 +1157,9 @@ restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced a
    10), E5c done (HA, MS4: suggested value "haar"), E6 (O16, O16L5, LR5, HA5, D4 done; D4 ported as
    wm_lr_mult; D1 done 23:02: the 5x rate helps, so the Colab A/B of wm_lr_mult stays suggested),
    E3 (F2 done, inconclusive; F1 done 11:38: hurts; F3 done 23:48: (i) no measurable difference, (ii) hurts,
-   (iii) pass; full swap: D_F3 degraded too; U1 no clear change, A1 no clear difference; F4 running,
-   ~07:30-08:30 UTC 2 January; Task 3 root cause 2 (g); the user adopted decoder fine-tuning ~00:10 UTC, ported;
-   after F4 set the schedule in notebook 03 and its guide). GPU A/B: the user
+   (iii) pass; full swap: D_F3 degraded too; U1 no clear change, A1 no clear difference; F4 done 07:00 UTC 2
+   January: no measurable difference, so the constant 0.1 stays (written everywhere); Task 3 root cause 2 (g);
+   the user adopted decoder fine-tuning ~00:10 UTC, ported to Tasks 3 and 5). GPU A/B: the user
    runs notebook 06; read its report against the readings fixed above (C1-C5). (Done: pan proxy, L_hold vs L_def, L_lat,
    V_crop32, seams A/B, Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res, E1, E2, the cap A/B, E4,
    E5: fails, evidence.md "E5".)

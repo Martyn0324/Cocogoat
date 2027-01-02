@@ -109,7 +109,7 @@ training frames, as in the VAE's own training), and the anchor's gradient is add
 
 **Why, and what is known.** The decoder caps the quality of every frame. On the post-mortem's CPU bench (Task 3,
 single images) the fine-tuned decoder reconstructed held-out images 21-26% better in FD but decoded generated
-latents 14-20% worse. On Task 5 nothing is measured: not at this scale, not with the world model or the SR stage.
+latents 14-21% worse. On Task 5 nothing is measured: not at this scale, not with the world model or the SR stage.
 
 **What to watch.** In `worldgan/metrics.jsonl`: `rec_fid` / `rec_psnr` against `rec_fid_start` /
 `rec_psnr_start` (the decoder must not get worse at reconstruction), and `image_fid_256` as before.

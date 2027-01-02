@@ -701,6 +701,38 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
     growing fraction as generators improve. Consequence as fixed: the ramp's premises fail on this bench's
     budget; they may still hold closer to convergence, which the bench does not reach (FD ~1300 against the
     decoder's 209). F4, the ramp itself, runs on.
+- F4, the user's schedule (readings fixed ~19:53 UTC 1 January, before it started; CHECKPOINT.md): F3's
+  arguments with `--dec_adv 0 0.2`, a cosine from the anchor alone at step 0 to an adversarial weight of 0.2 at
+  step 4000 (average 0.1, F1's constant, so only the timing differs); restarted from its step-0 evaluation
+  after the container restart of ~20:46 UTC (exact resume); ended 2027-01-02 07:00 UTC, 4000 steps, 1 thread.
+  dec_adv is the logged window mean:
+
+  | step | FD F4 | FD F1 | F4 / F1 | FD F2 | F4 / F2 | fd_rec F4 | PSNR F4 | dec_adv |
+  |---|---|---|---|---|---|---|---|---|
+  | 500 | 3559 | 3586 | 0.992 | 3489 | 1.020 | 205.0 | 22.55 | 0.003 |
+  | 1000 | 2742 | 2723 | 1.007 | 2700 | 1.015 | 197.5 | 22.74 | 0.017 |
+  | 1500 | 2187 | 2288 | 0.956 | 2128 | 1.028 | 184.0 | 22.90 | 0.045 |
+  | 2000 | 1925 | 2007 | 0.960 | 1917 | 1.004 | 176.4 | 23.04 | 0.081 |
+  | 2500 | 1762 | 1938 | 0.909 | 1714 | 1.028 | 170.7 | 23.18 | 0.119 |
+  | 3000 | 1659 | 1798 | 0.922 | 1524 | 1.088 | 163.3 | 23.29 | 0.155 |
+  | 3500 | 1525 | 1653 | 0.923 | 1386 | 1.100 | 157.0 | 23.38 | 0.183 |
+  | 4000 | 1480 | 1551 | 0.954 | 1337 | 1.107 | 153.7 | 23.48 | 0.197 |
+
+  Readings at step 4000 (f4_read.py): (a) F4 against F1: FD 0.954x, fd_rec 0.990x -> no measurable difference
+  (helps needed FD <= 0.90x; my prediction; the user's theory predicted helps). (b) F4 against F2 (same critic,
+  frozen decoder): FD 1.107x -> scheduled fine-tuning hurts (predicted; the theory: at least not hurts). (c)
+  fd_rec 153.7 <= 230.0 (1.10x fd_vae) -> pass (PSNR 22.28 -> 23.48 dB). (d) D_F4 on L_hold's and F2's step-4000
+  latents (seed 0, the same 2000 draws as the full swap): FD 1533.4 / 1563.5 against D0's 1268.9 / 1348.3, 1.208x
+  / 1.160x -> degraded (predicted); precision 0.100 / 0.087 against 0.129 / 0.148; reconstructions 0.735x D0's ->
+  improved. Beside: FD 1.183x L_hold's (F1 1.240x, F3 1.201x, F2 1.069x); precision 0.103, recall 0.0075 (F1
+  0.085 / 0.0030, F2 0.131 / 0.0035). S1 of D_F1 / D_F3 / D_F4: L_hold 1.203 / 1.186 / 1.208, F2 1.153 / 1.141 /
+  1.160: the three tuned decoders degrade generated latents alike. F4's own generator: FD 1247.8 with D0, 1485.9
+  with D_F4 (1.191x; F1's 1.196x, F3's 1.154x); decoded by D0 it scores 0.983x L_hold's and 0.925x F2's, so, as
+  for F1 and F3, the gap is the decoder's. By step, F4 / F1 stayed at 0.91x-1.01x; F4 / F2 was 1.00x-1.03x up
+  to step 2500 and 1.09x-1.11x from 3000, as F1's and F3's ratios to F2 rose (F3, the anchor alone, 1.09x at
+  2500 and 1.12x from 3000): the pattern does not follow the weight. Consequence as fixed (SCHEDULE RULE ~01:20
+  UTC 2 January, from (a) only): no measurable difference -> the constant, dec_adv (0.1,), stays the default in
+  Task 3 and Task 5 (no code change).
 
 ## Task 5 dress rehearsal and the wm_adv_cap A/B (bench/t5_rehearsal.py; 2026-12-31)
 - Setup: Task 5's own run() with prepare_data and the feature network monkeypatched: coloured Moving MNIST (2

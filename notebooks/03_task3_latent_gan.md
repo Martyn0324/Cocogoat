@@ -74,8 +74,9 @@ image critic that sees the real images (`img_real = "pixels"`). The decoder's gr
 samples is rescaled at its last layer to `dec_adv` times a reconstruction anchor's (L1 + LPIPS on posterior
 samples of the training images, as in the VAE's own training), and the anchor's gradient is added. `dec_adv` is
 one value (a constant) or two (a cosine from the first at the start to the second at the end). The default is
-the constant 0.1, the VAE's own adversarial weight; a bench arm with a ramp from 0 to 0.2 (F4) decides whether
-that changes.
+the constant 0.1, the VAE's own adversarial weight. A bench arm with a ramp from 0 to 0.2 (F4, the same average
+weight) ended at 0.95x the constant's FD, inside the +-10% band that counts as no difference, so the constant
+stays.
 
 **Why, and what the bench showed.** The decoder caps image quality: its rFID is the floor of FID vs reals. On
 the post-mortem's CPU bench (`postmortem/postmortem.md`, Task 3 root cause 2 (g)) the fine-tuned decoder
