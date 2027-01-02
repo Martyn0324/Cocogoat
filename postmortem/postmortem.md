@@ -332,7 +332,17 @@ noise only: one training run per arm).
    reconstruction FD 0.95x: no measurable difference, so of the two the anchor-only version is preferred). Both
    tuned decoders reconstruct held-out images better than the frozen one (reconstruction FD 209 -> 164 for F3,
    PSNR +1.2 dB), and both make the samples worse; the anchor trains the decoder only on the encoder's latents.
-   (The decoder swap with F3's decoder, and the user's-theory checks U1 / A1, are *running*.) The user's
+   The decoder swap with F3's decoder confirms it: it decodes the latents of the two generators trained against
+   the frozen decoder 1.19x and 1.14x worse in FD (F1's decoder: 1.20x and 1.15x), while F3's own generator,
+   decoded by the original decoder, scores 0.96x the frozen-decoder arm's: the whole gap is the decoder's. The
+   user's theory, checked with rules fixed first, had two premises: the penalty shrinks as the generator fits the
+   encoder's latents (U1: with F1's decoder held fixed, the extra FD on F3's generator stays at +214 to +226 from
+   step 2500 to 4000 while that generator's own FD falls from 1688 to 1296: no clear change), and the
+   adversarial part helps the decoder on generated latents (A1: no clear difference between F1's and F3's
+   decoders). Neither holds on this bench's budget; both may still hold closer to convergence, which the bench
+   does not reach. Whether a degradation of this size is acceptable is the user's call: every tuned decoder here
+   decodes generated latents 14-20% worse in FD (precision down by a quarter to two fifths) for 21-26% better
+   reconstructions, and at inference it decodes only generated latents. The user's
    schedule (anchor alone at first, the adversarial weight rising to 0.2 as the generator trains, the same
    average as F1's) is F4 (`--dec_adv 0 0.2`; *running*, ~07:30-08:30 UTC on 2 January).
 

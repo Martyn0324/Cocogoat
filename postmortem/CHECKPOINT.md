@@ -138,7 +138,9 @@ $S/dec/decswap/snap_r.sh $S/dec/decswap/chain_r.sh $S/dec/decswap/chain2.sh $S/d
 setsid nohup $f >> ${f%.sh}_r.out 2>&1 < /dev/null & done`, then the watcher $S/e6/wait16.sh as a background task.
 snap_r.sh = snap.sh without 2500/3000 (done); chain_r.sh = chain.sh without part 1 (done). Pace: F3 10.9 s/step
 (1000 left: ~00:00 UTC 2 January, then f3_read, the full swap and U1/A1), D1 1.25 s/step (~22:50), F4 ~07:00-09:00
-UTC 2 January.
+UTC 2 January. F3 ended 23:48 UTC; its chains (f3_read, the full swap, U1/A1) ended 00:05 UTC 2 January: snap_r.sh,
+chain_r.sh and chain2.sh are done. Still running: F4 ($S/dec/f4.sh, ~10 s/step, ~07:30-08:30 UTC) and
+$S/dec/f4chain.sh (waits for F4).
 Third restart 2027-01-01 ~02:51 UTC killed every job (details in the E5/E5b block below). For the jobs running
 now, after a restart run `cd $S && setsid nohup ./relaunch2.sh > relaunch2.log 2>&1 < /dev/null &`: it restarts
 $S/dec/orch.sh (F1, F2) and $S/e5r/orch.sh (E5, E5b); every arm resumes from its checkpoint. relaunch.sh (below)
@@ -984,8 +986,31 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   0.137, recall 0.003 / 0.004 / 0.002 / 0.022; image critic gap 2.49 / 2.82 / 3.10 / 1.11; FD(F3) / FD(F2) by step
   1.016 / 0.978 / 1.055 / 1.006 / 1.091 / 1.124 / 1.127 / 1.124 (500-4000), FD(F1) / FD(F3) 1.011-1.058. What it
   means (not a reading): the decoder's fine-tuning damages the decoded samples with or without its adversarial
-  gradient (at 0.1); the anchor alone does it. Full swap (S1-S3 with D_F3) and U1 / A1: running after it
-  (chain_r.sh -> full.txt; chain2.sh -> u1_final.txt).
+  gradient (at 0.1); the anchor alone does it.
+  FULL DECODER SWAP (ended 2027-01-02 00:01 UTC, 764 s; $S/dec/decswap/full.txt, decswap.json; D0 and D_F1 rows
+  equal part 1's). FD (mean + cov, precision, recall) with D0 / D_F1 / D_F3:
+    L_hold 1268.9 / 1525.9 / 1504.7 (D_F3: 801.1 + 703.6, 0.096, 0.0155)
+    F2     1348.3 / 1555.2 / 1538.8 (D_F3: 797.1 + 741.8, 0.087, 0.0025)
+    F1     1312.7 / 1570.3 / 1545.5 (D_F3: 821.4 + 724.0, 0.087, 0.0050)
+    F3     1295.8 / 1516.5 / 1494.9 (D0: 667.5 + 628.3, 0.142, 0.0085; D_F3: 786.8 + 708.2, 0.098, 0.0120)
+  S1: D_F1 1.203 / 1.153, D_F3 1.186 / 1.141 (L_hold / F2) -> BOTH DEGRADED (prediction: no clear change for both;
+  wrong). S2: fd_rec D_F1 0.743, D_F3 0.786 -> BOTH IMPROVED (PSNR 23.52 / 23.51 vs 22.28; as predicted). S3: F3's
+  gap to F2 +146.6 = decoder +199.1 + generator -52.5 (F1: +222.0 = +257.6 - 35.6): F3's generator decoded by D0
+  scores 0.961x F2's and 1.021x L_hold's; the gap is the decoder's, as for F1 (prediction for F1 had the
+  generator side; wrong). Logged FD(F3) / FD(F2) stayed 1.12x-1.13x from step 3000 (not closing).
+  U1 / A1 (ended 00:05 UTC; u1_final.txt / .json). U1: F3's generator with D_F1 held fixed, extra FD over D0 at
+  steps 2500 / 3000 / 3500 / 4000: +213.6 / +222.0 / +226.4 / +220.8 (1.127x / 1.145x / 1.164x / 1.170x; FD with
+  D0 1688.0 / 1526.6 / 1377.3 / 1295.8); dFD(4000) / dFD(2500) 1.034, change +7.2 < 3e = 26.5 -> NO CLEAR CHANGE
+  (the user's theory predicted "shrinks"; my prediction: no clear change). A1: S1(D_F1) - S1(D_F3) +0.017 / +0.012
+  -> NO CLEAR DIFFERENCE (prediction: no clear difference). Beside: with D_F3@4000 held fixed, +191.9 / +197.8 /
+  +202.5 / +199.1 on F3's own generator at the same steps (flat although that generator trained with this
+  decoder); D_F1's extra FD on all seven generators (FD with D0 1269-1688) is +207 to +258: about constant in
+  absolute terms, so a growing fraction as the generators improve. Consequence as fixed: U1 did not shrink and A1
+  did not help, so the ramp's premises fail on this bench's budget (they may still hold closer to convergence,
+  which the bench does not reach). F4 runs on (the user's go; its readings stand). The acceptance question (how
+  much degradation is acceptable) is the user's: every tuned decoder here decodes generated latents 14-20% worse
+  (precision down a quarter to two fifths) for 21-26% better reconstructions; the S1 5% bar I proposed ~19:05 UTC
+  (unanswered) would reject both.
  (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
   gives readable results from "Run all"). Done ~17:33 UTC, not yet run on a GPU:
   - ARMS = TW, ES, HA ('--loss haar', the CPU run's options); MS stays optional. READINGS FOR HA, fixed ~17:18 UTC
@@ -1060,8 +1085,9 @@ restarted per window in Task 5), surprise-gated LTM (Task 2.1 only; log-spaced a
 1. When results land, fill the "running" items in postmortem.md: E5b done (MS, MSG, ESG; Task 5 root cause
    10), E5c done (HA, MS4: suggested value "haar"), E6 (O16, O16L5, LR5, HA5, D4 done; D4 ported as
    wm_lr_mult; D1 done 23:02: the 5x rate helps, so the Colab A/B of wm_lr_mult stays suggested),
-   E3 (F2 done, inconclusive; F1 done 11:38: hurts; F3 running, ~00:00 UTC 2 January after the restart, then
-   the full swap and U1/A1; F4 running, ~07:00-09:00 UTC 2 January; Task 3 root cause 2 (g)). GPU A/B: the user
+   E3 (F2 done, inconclusive; F1 done 11:38: hurts; F3 done 23:48: (i) no measurable difference, (ii) hurts,
+   (iii) pass; full swap: D_F3 degraded too; U1 no clear change, A1 no clear difference; F4 running,
+   ~07:30-08:30 UTC 2 January; Task 3 root cause 2 (g)). GPU A/B: the user
    runs notebook 06; read its report against the readings fixed above (C1-C5). (Done: pan proxy, L_hold vs L_def, L_lat,
    V_crop32, seams A/B, Task 1 C_ctrl vs C_trans, V8 up-sampler + crops, S_sub vs S_res, E1, E2, the cap A/B, E4,
    E5: fails, evidence.md "E5".)

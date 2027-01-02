@@ -672,6 +672,35 @@ generators (aot_eager and inductor, CPU, torch 2.16) follow the in-place class s
   1.12x-1.13x from 3000), while its reconstructions improved at every evaluation. So the anchor alone makes the
   decoded samples worse than the frozen decoder does, about as much as anchor plus adversarial gradient (F1):
   the damage is not the adversarial part's.
+  - Post hoc, the full decoder swap (readings S1-S3 fixed ~18:57 UTC, CHECKPOINT.md "E3 POST HOC, DECODER SWAP";
+    ended 2027-01-02 00:01 UTC): the same 2000 latent draws per generator as above, decoded by D0, D_F1 and
+    D_F3 (ratios to D0 in brackets).
+
+    | generator | FD with D0 | with D_F1 | with D_F3 | precision D0 / D_F1 / D_F3 |
+    |---|---|---|---|---|
+    | L_hold | 1268.9 | 1525.9 (1.203) | 1504.7 (1.186) | 0.129 / 0.098 / 0.096 |
+    | F2 | 1348.3 | 1555.2 (1.153) | 1538.8 (1.141) | 0.148 / 0.090 / 0.087 |
+    | F1 | 1312.7 | 1570.3 (1.196) | 1545.5 (1.177) | 0.131 / 0.087 / 0.087 |
+    | F3 | 1295.8 | 1516.5 (1.170) | 1494.9 (1.154) | 0.142 / 0.095 / 0.098 |
+
+    Reconstructions: fd_rec D_F3 0.786x D0's (209.1 -> 164.4), PSNR 23.51 dB (D_F1 0.743x, 23.52 dB). S1 for
+    D_F3: degraded (1.186 / 1.141, >= 1.05 for both; prediction: no clear change, wrong, as for D_F1). S2:
+    improved (as predicted). S3: F3's gap to F2, +146.6 = decoder +199.1 + generator -52.5: F3's generator
+    decoded by D0 scores 0.961x F2's and 1.021x L_hold's, so, as for F1, the whole gap is the decoder's.
+  - The user's theory (readings U1 / A1 fixed ~19:38 UTC, before computing, CHECKPOINT.md): early samples are
+    worse because the generator's latents start away from the encoder's, to which the decoder is tuned, and the
+    penalty should shrink as the generator fits them; hence a decoder trained on reconstruction alone at first,
+    with the adversarial part raised later. U1: F1's decoder held fixed, F3's generator at steps 2500 / 3000 /
+    3500 / 4000 (the same draws): extra FD over D0 +213.6 / +222.0 / +226.4 / +220.8, while that generator's FD
+    with D0 fell from 1688.0 to 1295.8; dFD(4000) / dFD(2500) 1.034, a change of +7.2 against a noise bar of
+    3e = 26.5 (two draws at step 2500) -> no clear change (the theory predicted a shrink; my prediction: no clear
+    change). A1: the adversarial part does not make the decoder better on generated latents: S1 of D_F1 minus S1
+    of D_F3 +0.017 / +0.012 -> no clear difference (predicted). Beside: F3's own decoder held fixed on F3's
+    generator, which trained with it: +191.9 / +197.8 / +202.5 / +199.1, flat as well. F1's decoder adds +207 to
+    +258 to every generator, whether its FD with D0 is 1269 or 1688: about constant in absolute terms, so a
+    growing fraction as generators improve. Consequence as fixed: the ramp's premises fail on this bench's
+    budget; they may still hold closer to convergence, which the bench does not reach (FD ~1300 against the
+    decoder's 209). F4, the ramp itself, runs on.
 
 ## Task 5 dress rehearsal and the wm_adv_cap A/B (bench/t5_rehearsal.py; 2026-12-31)
 - Setup: Task 5's own run() with prepare_data and the feature network monkeypatched: coloured Moving MNIST (2
