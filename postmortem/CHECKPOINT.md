@@ -1033,6 +1033,11 @@ Experiments, criteria fixed ~19:58 UTC before any result (single seed each; diff
   then set the chosen recipe for Colab (notebook 03 cell 5 OVERRIDE via tools/make_notebooks.py, and its guide).
   Cost estimate (bench/task3_cost.py, second table added): ~108.5 vs ~90.1 GFLOP per sample and step (1.20x).
   FULL SUITE (ended 01:14 UTC, OMP_NUM_THREADS=1, beside F4): 118 passed in 436 s (warnings only).
+  SCHEDULE RULE (fixed 2027-01-02 ~01:20 UTC, before F4's result; F4 at step ~1500 of 4000): from reading (a) only.
+  (a) helps -> ship the ramp, dec_adv (0.0, 0.2); (a) hurts -> ship the constant, dec_adv (0.1,); (a) no
+  measurable difference -> the constant (0.1,): one setting fewer, and it is F1's recipe, run to 4000 steps (the
+  same preference for the simpler of two equal arms as F1 vs F3). (b)-(d) are reported beside it and do not
+  choose. The user can override either way.
   Open question for the user: Task 5's world-GAN stage has its own decoded-frame critic with a frozen VAE; the
   port covers Task 3 only (not asked for Task 5).
  (user's request ~17:10 UTC: "Add the Haar arm to colab", and a notebook that
